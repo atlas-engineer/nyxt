@@ -244,6 +244,14 @@ See `scheme'."))
 (define-ffi-generic ffi-buffer-evaluate-javascript-async (buffer javascript &optional world-name)
   (:documentation "Asynchronous version of `ffi-buffer-evaluate-javascript'."))
 
+(define-ffi-generic ffi-buffer-post-bytes (buffer name octets &key start end)
+  (:method ((buffer t) name octets &key start end)
+    (declare (ignore name octets start end))
+    nil)
+  (:documentation "Send OCTETS to BUFFER's page on channel NAME.
+START and END bound the slice. The page function `window.clCefBytes' receives
+NAME and an ArrayBuffer. Return T when the renderer accepted the bytes."))
+
 (define-ffi-generic ffi-buffer-set-background-color (buffer color)
   (:documentation "Set the color BUFFER shows before its document paints.
 COLOR is a CSS color."))
