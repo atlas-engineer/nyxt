@@ -586,6 +586,11 @@ sixtieth of a second share the next frame."
   "Return the terminal page body."
   (spinneret:with-html-string
     (:nstyle
+      ;; The internal page style also names this file, in lowercase. Canvas
+      ;; resolves the family this page requests, so declare that name too.
+      (concatenate 'string
+                   "@font-face{font-family:\"DejaVu Sans Mono\";"
+                   "src:url(\"nyxt-resource:DejaVuSansMono.ttf\") format(\"truetype\");}")
       `("html, body"
         :height "100%"
         :margin 0
@@ -609,8 +614,8 @@ sixtieth of a second share the next frame."
     (:div :id "terminal"
           (:canvas :id "screen" :tabindex "0" :width "1" :height "1"))))
 
-(defparameter *default-font-size* 12
-  "Terminal face size in CSS pixels. 12px is 9pt.")
+(defparameter *default-font-size* 14
+  "Terminal face size in CSS pixels.")
 
 (defun vt-script (buffer)
   "Return the script that draws BUFFER's viewport with WebGL."
@@ -671,12 +676,16 @@ sixtieth of a second share the next frame."
              (ps:chain window
                        (fetch (ps:+ "nyxt-terminal://session/" action "?" query)
                               (ps:create mode "no-cors"))))
+           (defun quoted-family ()
+             (let* ((family (or font-family "DejaVu Sans Mono"))
+                    (first (if (>= (ps:chain family (index-of ",")) 0)
+                               (aref (ps:chain family (split ",")) 0)
+                               family)))
+               (ps:chain (ps:chain first (trim)) (split "\"") (join ""))))
+           (defun face-of (px)
+             (ps:+ px "px \"" (quoted-family) "\""))
            (defun font-of (px)
-             (let ((family (or font-family "DejaVu Sans Mono")))
-               (ps:+ px "px "
-                     (if (>= (ps:chain family (index-of ",")) 0)
-                         family
-                         (ps:+ "\"" (ps:chain family (split "\"") (join "")) "\", monospace")))))
+             (ps:+ (face-of px) ", monospace"))
            (defun font-px ()
              (let ((size (or (and (ps:@ window nyxt-vt)
                                   (ps:@ window nyxt-vt font-size))
@@ -688,6 +697,8 @@ sixtieth of a second share the next frame."
              (setf (ps:@ ctx font) atlas-font
                    (ps:@ ctx text-align) "left"
                    (ps:@ ctx text-baseline) "alphabetic"
+                   (ps:@ ctx font-kerning) "none"
+                   (ps:@ ctx letter-spacing) "0px"
                    (ps:@ ctx image-smoothing-enabled) ps:false))
            (defun wide-p (cp)
              (or (and (>= cp #x1100) (<= cp #x115f))
@@ -773,27 +784,49 @@ sixtieth of a second share the next frame."
                  (setf (ps:@ ctx fill-style) "#000000")
                  (ps:chain ctx (fill-text ch x0 (ps:chain -math (round (+ y0 glyph-baseline))))))
                (ps:chain ctx (restore))))
+           ;; DejaVu Sans Mono's advance is 1233/2048 em. At 12px that is 7.22 device
+           ;; pixels, and ceiling it to 8 leaves a gap between every letter.
+           ;; Nudge the raster size so the advance lands on a whole pixel.
            (defun measure ()
              (let* ((dpr (or (ps:@ window device-pixel-ratio) 1))
                     (px (ps:chain -math (max 1 (ps:chain -math (round (* (font-px) dpr))))))
                     (probe (ps:chain (ps:chain document (create-element "canvas"))
                                      (get-context "2d")))
+                    (fitted px)
+                    (advance 0)
+                    (slot 8)
                     (metrics nil)
-                    (advance 8)
                     (ascent px)
                     (descent 2))
-               (setf atlas-font (font-of px)
-                     (ps:@ probe font) atlas-font
-                     (ps:@ probe text-baseline) "alphabetic"
-                     metrics (ps:chain probe (measure-text "M"))
-                     advance (ps:chain -math (ceil (or (ps:@ metrics width) 8)))
+               (setf (ps:@ probe text-baseline) "alphabetic"
+                     (ps:@ probe font-kerning) "none"
+                     (ps:@ probe letter-spacing) "0px"
+                     (ps:@ probe font) (font-of fitted)
+                     advance (or (ps:@ (ps:chain probe (measure-text "M")) width) 0)
+                     slot (ps:chain -math
+                                    (max 1 (ps:chain -math
+                                                     (round (if (> advance 0) advance 8))))))
+               (when (and (> advance 0)
+                          (> (ps:chain -math (abs (- advance slot))) 0.05))
+                 (setf fitted (* fitted (/ slot advance))
+                       (ps:@ probe font) (font-of fitted)
+                       advance (or (ps:@ (ps:chain probe (measure-text "M")) width) 0))
+                 (when (> advance 0)
+                   (setf fitted (* fitted (/ slot advance))
+                         (ps:@ probe font) (font-of fitted)
+                         advance (or (ps:@ (ps:chain probe (measure-text "M")) width) 0))))
+               (setf metrics (ps:chain probe (measure-text "M"))
+                     atlas-font (ps:@ probe font)
+                     device-cell-w (ps:chain -math
+                                            (max 1 (ps:chain -math
+                                                             (round (or (ps:@ metrics width)
+                                                                        slot)))))
                      ascent (ps:chain -math
                                       (round (or (ps:@ metrics font-bounding-box-ascent)
                                                  (* px 0.8))))
                      descent (ps:chain -math
                                        (ceil (or (ps:@ metrics font-bounding-box-descent)
                                                  (* px 0.2))))
-                     device-cell-w (ps:chain -math (max 1 advance))
                      glyph-baseline (ps:chain -math (max 1 ascent))
                      device-cell-h (ps:chain -math (max px (+ glyph-baseline descent)))
                      css-cell-w (/ device-cell-w dpr)
@@ -1317,73 +1350,94 @@ sixtieth of a second share the next frame."
              (rebuild-atlas)
              (fit)
              (draw))
-           (measure)
-           (init-gl)
-           (when gl
-             (when (ps:@ window nyxt-vt-cleanup)
-               (ps:chain window (nyxt-vt-cleanup)))
-             (setf (ps:@ window nyxt-vt-cleanup)
-                   (lambda ()
-                     (ps:chain canvas (remove-event-listener "keydown" on-key))
-                     (ps:chain canvas (remove-event-listener "mousedown" on-down))
-                     (ps:chain window (remove-event-listener "mousemove" on-move))
-                     (ps:chain window (remove-event-listener "mouseup" on-up))
-                     (ps:chain canvas (remove-event-listener "wheel" on-wheel))
-                     (ps:chain canvas (remove-event-listener "paste" on-paste))
-                     (ps:chain window (remove-event-listener "resize" fit))
-                     (when resize-observer
-                       (ps:chain resize-observer (disconnect)))))
-             (setf (ps:@ window nyxt-vt)
-                   (ps:create frame frame
-                              frame-bytes frame-bytes
-                              font-size (ps:lisp font-size)
-                              refit refit
-                              text (lambda () screen-text)
-                              frames (lambda () frames)
-                              error (lambda () (ps:chain gl (get-error))))
-                   (ps:@ window cl-cef-bytes)
-                   (lambda (name buffer)
-                     (when (and (string= name "nyxt-terminal-frame")
-                                (ps:@ window nyxt-vt))
-                       (ps:chain window nyxt-vt (frame-bytes buffer)))))
-             (ps:chain canvas (add-event-listener "keydown" on-key))
-             (ps:chain canvas (add-event-listener "mousedown" on-down))
-             (ps:chain window (add-event-listener "mousemove" on-move))
-             (ps:chain window (add-event-listener "mouseup" on-up))
-             (ps:chain canvas (add-event-listener "wheel" on-wheel
-                                                  (ps:create passive ps:false)))
-             (ps:chain canvas (add-event-listener "paste" on-paste))
-             (ps:chain window (add-event-listener "resize" fit))
-             (when (ps:@ window -resize-observer)
-               (setf resize-observer
-                     (ps:new (-resize-observer
-                              (lambda (entries)
-                                (let* ((entry (aref entries 0))
-                                       (boxes (ps:@ entry device-pixel-content-box-size))
-                                       (box (and boxes (aref boxes 0))))
-                                  (if box
-                                      (fit (ps:@ box inline-size)
-                                           (ps:@ box block-size))
-                                      (fit)))))))
-               (ps:chain resize-observer
-                         (observe node
-                                  (ps:create box "device-pixel-content-box"))))
-             (fit)
-             (ps:chain canvas (focus))
-             (send "ready" (ps:+ "buffer=" buffer-id))
-             (when (and (ps:@ document fonts) (ps:@ document fonts load))
-               (ps:chain (ps:chain document fonts (load atlas-font))
-                         (then (lambda ()
-                                 (refit)
-                                 (setf (ps:@ window nyxt-vt-log)
-                                       (ps:+ (or (ps:@ window nyxt-vt-log) "")
-                                             " font "
-                                             (if (ps:chain document fonts (check atlas-font))
-                                                 "ok"
-                                                 "missing")
-                                             " "
-                                             (font-px)
-                                             "px")))))))))))))
+           (defun raster-px ()
+             (let ((dpr (or (ps:@ window device-pixel-ratio) 1)))
+               (ps:chain -math (max 1 (ps:chain -math (round (* (font-px) dpr)))))))
+           (defun note-font ()
+             (let ((face (face-of (raster-px))))
+               (setf (ps:@ window nyxt-vt-log)
+                     (ps:+ (or (ps:@ window nyxt-vt-log) "")
+                           " font "
+                           (if (and (ps:@ document fonts)
+                                    (ps:chain document fonts (check face)))
+                               "ok"
+                               "missing")
+                           " "
+                           (font-px)
+                           "px cell "
+                           device-cell-w))))
+           ;; Load the named face before measuring. A font string that also
+           ;; names the generic monospace resolves immediately, and the atlas
+           ;; is then baked from that fallback.
+           (let ((booted ps:false))
+             (defun boot ()
+               (if booted
+                   (progn
+                     (refit)
+                     (note-font))
+                   (progn
+                     (setf booted t)
+                     (measure)
+                     (init-gl)
+                     (when gl
+                       (when (ps:@ window nyxt-vt-cleanup)
+                         (ps:chain window (nyxt-vt-cleanup)))
+                       (setf (ps:@ window nyxt-vt-cleanup)
+                             (lambda ()
+                               (ps:chain canvas (remove-event-listener "keydown" on-key))
+                               (ps:chain canvas (remove-event-listener "mousedown" on-down))
+                               (ps:chain window (remove-event-listener "mousemove" on-move))
+                               (ps:chain window (remove-event-listener "mouseup" on-up))
+                               (ps:chain canvas (remove-event-listener "wheel" on-wheel))
+                               (ps:chain canvas (remove-event-listener "paste" on-paste))
+                               (ps:chain window (remove-event-listener "resize" fit))
+                               (when resize-observer
+                                 (ps:chain resize-observer (disconnect)))))
+                       (setf (ps:@ window nyxt-vt)
+                             (ps:create frame frame
+                                        frame-bytes frame-bytes
+                                        font-size (ps:lisp font-size)
+                                        refit refit
+                                        text (lambda () screen-text)
+                                        frames (lambda () frames)
+                                        error (lambda () (ps:chain gl (get-error))))
+                             (ps:@ window cl-cef-bytes)
+                             (lambda (name buffer)
+                               (when (and (string= name "nyxt-terminal-frame")
+                                          (ps:@ window nyxt-vt))
+                                 (ps:chain window nyxt-vt (frame-bytes buffer)))))
+                       (ps:chain canvas (add-event-listener "keydown" on-key))
+                       (ps:chain canvas (add-event-listener "mousedown" on-down))
+                       (ps:chain window (add-event-listener "mousemove" on-move))
+                       (ps:chain window (add-event-listener "mouseup" on-up))
+                       (ps:chain canvas (add-event-listener "wheel" on-wheel
+                                                            (ps:create passive ps:false)))
+                       (ps:chain canvas (add-event-listener "paste" on-paste))
+                       (ps:chain window (add-event-listener "resize" fit))
+                       (when (ps:@ window -resize-observer)
+                         (setf resize-observer
+                               (ps:new (-resize-observer
+                                        (lambda (entries)
+                                          (let* ((entry (aref entries 0))
+                                                 (boxes (ps:@ entry device-pixel-content-box-size))
+                                                 (box (and boxes (aref boxes 0))))
+                                            (if box
+                                                (fit (ps:@ box inline-size)
+                                                     (ps:@ box block-size))
+                                                (fit)))))))
+                         (ps:chain resize-observer
+                                   (observe node
+                                            (ps:create box "device-pixel-content-box"))))
+                       (fit)
+                       (ps:chain canvas (focus))
+                       (send "ready" (ps:+ "buffer=" buffer-id))
+                       (note-font)))))
+             (if (and (ps:@ document fonts) (ps:@ document fonts load))
+                 (progn
+                   (ps:chain (ps:chain document fonts (load (face-of (raster-px))))
+                             (then boot boot))
+                   (ps:chain window (set-timeout boot 400)))
+                 (boot)))))))))
 
 (defun install-vt-ui (mode)
   "Load the WebGL renderer into MODE's buffer."
