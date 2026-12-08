@@ -66,10 +66,13 @@ out vec3 vFg;
 out vec3 vBg;
 out float vStyle;
 void main() {
-  float id = float(gl_InstanceID);
-  float col = mod(id, grid.x);
-  float row = floor(id / grid.x);
-  vec2 pos = (vec2(col, row) + corner) / grid;
+  // Integer division. float mod() misses the row boundary at some column
+  // counts, so every line after the first loses its left character.
+  int columns = int(grid.x);
+  int id = gl_InstanceID;
+  int col = id - (id / columns) * columns;
+  int row = id / columns;
+  vec2 pos = (vec2(col, row) + corner) / vec2(columns, int(grid.y));
   pos.y = 1.0 - pos.y;
   gl_Position = vec4(pos * 2.0 - 1.0, 0.0, 1.0);
   float atlasCols = atlasGrid.x;
@@ -106,21 +109,55 @@ void main() {
 }
 ")
 
+(defun ghostty-library-path ()
+  "Return the libghostty-vt shared library, or NIL to use the system loader.
+`LIBGHOSTTY_VT' names the file when set. Otherwise
+`~/.local/lib/libghostty-vt.so.1' is used when it exists."
+  (or (let ((path (uiop:getenv "LIBGHOSTTY_VT")))
+        (when (and path (plusp (length path)))
+          path))
+      (let ((path (uiop:merge-pathnames* ".local/lib/libghostty-vt.so.1"
+                                         (user-homedir-pathname))))
+        (when (probe-file path)
+          (uiop:native-namestring path)))))
+
 (defun ensure-library ()
   "Load libghostty-vt.
-`LIBGHOSTTY_VT' names the shared library when the loader cannot find it."
-  (cl-libghostty:load-library))
+`LIBGHOSTTY_VT' names the shared library when the loader cannot find it.
+A copy in `~/.local/lib' is used when the variable is unset."
+  (cl-libghostty:load-library (ghostty-library-path)))
 
 (defun scroll-library-path ()
   "Return the cached helper that scrolls a libghostty viewport."
   (uiop:merge-pathnames* "nyxt/libnyxt-terminal-scroll.so"
                          (uiop:ensure-directory-pathname (uiop:xdg-cache-home))))
 
+(defun terminal-scroll-source ()
+  "Return the scroll helper source from the tree that contains this file.
+The `:nyxt' system directory is only a fallback. An ocicl pin of Nyxt can
+shadow it, and that tree does not contain this file."
+  (let ((recorded
+          #.(ignore-errors
+              (let ((here (or *compile-file-truename* *load-truename*)))
+                (when here
+                  (uiop:native-namestring
+                   (uiop:merge-pathnames*
+                    "../../libraries/terminal/scroll.c"
+                    (uiop:pathname-directory-pathname (truename here))))))))
+        (from-system
+          (ignore-errors
+            (uiop:merge-pathnames* "libraries/terminal/scroll.c"
+                                   (asdf:system-source-directory :nyxt)))))
+    (or (and recorded (probe-file recorded) recorded)
+        (and from-system (probe-file from-system)
+             (uiop:native-namestring from-system))
+        (error "Cannot find libraries/terminal/scroll.c. Looked for ~a and ~a."
+               recorded from-system))))
+
 (defun ensure-scroll-library ()
   "Compile and load the viewport-scroll helper. Return T when it is loaded."
-  (let* ((source (uiop:merge-pathnames* "libraries/terminal/scroll.c"
-                                       (asdf:system-source-directory :nyxt)))
-         (ghostty (or (uiop:getenv "LIBGHOSTTY_VT") ""))
+  (let* ((source (terminal-scroll-source))
+         (ghostty (or (ghostty-library-path) ""))
          (directory (if (and (plusp (length ghostty)) (find #\/ ghostty))
                         (namestring (uiop:pathname-directory-pathname ghostty))
                         ""))
@@ -129,15 +166,21 @@ void main() {
                      (>= (file-write-date output) (file-write-date source)))))
     (unless fresh
       (ensure-directories-exist output)
-      (uiop:run-program
-       (append (list "cc" "-shared" "-fPIC" "-O2"
-                     "-o" (uiop:native-namestring output)
-                     (uiop:native-namestring source))
-               (when (plusp (length directory))
-                 (list (format nil "-L~a" directory)
-                       (format nil "-Wl,-rpath,~a" directory)))
-               (list "-lghostty-vt"))
-       :error-output :string))
+      (multiple-value-bind (stdout error-output exit-code)
+          (uiop:run-program
+           (append (list "cc" "-shared" "-fPIC" "-O2"
+                         "-o" (uiop:native-namestring output)
+                         (uiop:native-namestring source))
+                   (when (plusp (length directory))
+                     (list (format nil "-L~a" directory)
+                           (format nil "-Wl,-rpath,~a" directory)))
+                   (list "-lghostty-vt"))
+           :output :string
+           :error-output :string
+           :ignore-error-status t)
+        (declare (ignore stdout))
+        (unless (zerop exit-code)
+          (error "Could not compile the terminal scroll helper.~%~a" error-output))))
     (cffi:load-foreign-library (uiop:native-namestring output))
     t))
 
@@ -278,10 +321,10 @@ A blank TEXT names the terminal itself."
 
 (defun cell-selected-p (mode x y)
   "Return whether cell X, Y is inside MODE's mouse selection."
-  (let ((start (selection-start mode))
+  (let ((origin (selection-start mode))
         (end (selection-end mode)))
-    (when (and start end)
-      (let* ((start-index (+ (* (cdr start) 100000) (car start)))
+    (when (and origin end)
+      (let* ((start-index (+ (* (cdr origin) 100000) (car origin)))
              (end-index (+ (* (cdr end) 100000) (car end)))
              (index (+ (* y 100000) x)))
         (<= (min start-index end-index) index (max start-index end-index))))))
@@ -352,27 +395,61 @@ PREVIOUS so the page can draw the right half of that glyph."
                       0)))
     (write-rgb octets (+ offset 8) back)))
 
-(defun pack-viewport (mode)
-  "Pack MODE's viewport into its frame vector.
-Return the number of bytes used. The vector starts with the grid size and the
-cursor, then one 12-byte cell: codepoint, foreground, background."
-  (let* ((state (render-state mode))
-         (columns (or (cl-libghostty:render-columns state) (columns mode)))
-         (rows (or (cl-libghostty:render-rows state) (rows mode)))
-         (needed (+ 16 (* columns rows 12)))
-         (octets (frame-octets mode)))
+(defun ensure-frame-octets (mode needed)
+  "Return MODE's frame vector, growing it to at least NEEDED bytes."
+  (let ((octets (frame-octets mode)))
     (unless (and octets (>= (length octets) needed))
       (setf octets (make-array needed :element-type '(unsigned-byte 8)
                                :initial-element 0)
             (frame-octets mode) octets))
+    octets))
+
+(defun write-frame-header (octets columns rows cursor-x cursor-y cursor-visible)
+  "Write the grid size and cursor at the start of OCTETS.
+The cursor cell itself is recolored by `write-cell'."
+  (put-u16 octets 0 columns)
+  (put-u16 octets 2 rows)
+  (put-u16 octets 4 (or cursor-x #xffff))
+  (put-u16 octets 6 (or cursor-y #xffff))
+  (setf (aref octets 8) (if cursor-visible 1 0)))
+
+(defun pack-row (mode octets base y columns foreground background cursor
+                 cursor-x cursor-y cursor-visible)
+  "Pack viewport row Y into OCTETS starting at BASE."
+  (cl-libghostty:row-cells-load (row-iterator mode) (row-cells mode))
+  (loop with previous = ""
+        for x below columns
+        for wide = (progn
+                     (cl-libghostty:cell-select (row-cells mode) x)
+                     (cell-wide (row-cells mode)))
+        do (write-cell octets (+ base (* x 12)) (row-cells mode)
+                       foreground background cursor
+                       (and cursor-visible
+                            cursor-x cursor-y
+                            (= x cursor-x)
+                            (= y cursor-y))
+                       (cell-selected-p mode x y)
+                       wide previous)
+           (setf previous
+                 (if (= wide 1)
+                     (or (cl-libghostty:cell-text (row-cells mode)) "")
+                     ""))))
+
+(defun pack-viewport (mode)
+  "Pack MODE's whole viewport into its frame vector.
+Return the number of bytes used. Byte 9 is 0, so the page replaces every row.
+The vector starts with the grid size and the cursor, then one 12-byte cell:
+codepoint, foreground, background. `packed-columns' records that the page can
+accept a later partial frame of this size."
+  (let* ((state (render-state mode))
+         (columns (or (cl-libghostty:render-columns state) (columns mode)))
+         (rows (or (cl-libghostty:render-rows state) (rows mode)))
+         (needed (+ 16 (* columns rows 12)))
+         (octets (ensure-frame-octets mode needed)))
     (fill octets 0 :end needed)
     (multiple-value-bind (cursor-x cursor-y cursor-visible)
         (cl-libghostty:render-cursor state)
-      (put-u16 octets 0 columns)
-      (put-u16 octets 2 rows)
-      (put-u16 octets 4 (or cursor-x #xffff))
-      (put-u16 octets 6 (or cursor-y #xffff))
-      (setf (aref octets 8) (if cursor-visible 1 0))
+      (write-frame-header octets columns rows cursor-x cursor-y cursor-visible)
       (let ((foreground (or (cl-libghostty:render-foreground state)
                             '(255 255 255)))
             (background (or (cl-libghostty:render-background state)
@@ -382,27 +459,51 @@ cursor, then one 12-byte cell: codepoint, foreground, background."
         (loop while (cl-libghostty:row-next (row-iterator mode))
               for y = (cl-libghostty:row-viewport-y (row-iterator mode))
               when (and y (<= 0 y (1- rows)))
-                do (cl-libghostty:row-cells-load (row-iterator mode) (row-cells mode))
-                   (loop with previous = ""
-                         for x below columns
-                         for offset = (+ 16 (* (+ (* y columns) x) 12))
-                         for wide = (progn
-                                      (cl-libghostty:cell-select (row-cells mode) x)
-                                      (cell-wide (row-cells mode)))
-                         do (write-cell octets offset (row-cells mode)
-                                        foreground background cursor
-                                        (and cursor-visible
-                                             cursor-x cursor-y
-                                             (= x cursor-x)
-                                             (= y cursor-y))
-                                        (cell-selected-p mode x y)
-                                        wide previous)
-                            (setf previous
-                                  (if (= wide 1)
-                                      (or (cl-libghostty:cell-text (row-cells mode)) "")
-                                      ""))))))
-    (setf (frame-length mode) needed)
+                do (pack-row mode octets (+ 16 (* y columns 12)) y columns
+                             foreground background cursor
+                             cursor-x cursor-y cursor-visible))))
+    (setf (frame-length mode) needed
+          (packed-columns mode) columns
+          (packed-rows mode) rows)
     needed))
+
+(defun pack-rows (mode ys)
+  "Pack viewport rows YS into MODE's frame as a partial update.
+Return the number of bytes used. Byte 9 is 1 and offset 10 holds the row
+count. Each row is a viewport y, two pad bytes, then one 12-byte cell per
+column. YS are unique viewport rows. A row the iterator does not yield is
+left out and the count is the number of rows actually written."
+  (let* ((state (render-state mode))
+         (columns (or (cl-libghostty:render-columns state) (columns mode)))
+         (rows (or (cl-libghostty:render-rows state) (rows mode)))
+         (stride (+ 4 (* columns 12)))
+         (needed (+ 16 (* (length ys) stride)))
+         (octets (ensure-frame-octets mode needed)))
+    (fill octets 0 :end needed)
+    (multiple-value-bind (cursor-x cursor-y cursor-visible)
+        (cl-libghostty:render-cursor state)
+      (write-frame-header octets columns rows cursor-x cursor-y cursor-visible)
+      (setf (aref octets 9) 1)
+      (let ((foreground (or (cl-libghostty:render-foreground state)
+                            '(255 255 255)))
+            (background (or (cl-libghostty:render-background state)
+                            '(0 0 0)))
+            (cursor (cursor-color))
+            (written 0)
+            (offset 16))
+        (cl-libghostty:row-iterator-load state (row-iterator mode))
+        (loop while (cl-libghostty:row-next (row-iterator mode))
+              for y = (cl-libghostty:row-viewport-y (row-iterator mode))
+              when (and y (<= 0 y (1- rows)) (member y ys))
+                do (put-u16 octets offset y)
+                   (pack-row mode octets (+ offset 4) y columns
+                             foreground background cursor
+                             cursor-x cursor-y cursor-visible)
+                   (incf written)
+                   (incf offset stride))
+        (put-u16 octets 10 written)
+        (setf (frame-length mode) offset)))
+    (frame-length mode)))
 
 (defun frame-script (b64)
   "Return the script that delivers the viewport B64 to the page."
@@ -411,49 +512,75 @@ cursor, then one 12-byte cell: codepoint, foreground, background."
       (ps:chain window nyxt-vt (frame (ps:lisp b64))))))
 
 (defun send-viewport (mode)
-  "Send MODE's packed viewport to its page."
+  "Send MODE's packed viewport to its page.
+Return T when the page was sent the frame."
   (let ((buffer (buffer mode))
         (octets (frame-octets mode))
-        (length (frame-length mode)))
-    (when (and buffer (find buffer (buffer-list) :test #'eq) (plusp length))
-      (ffi-buffer-evaluate-javascript-async
-       buffer
-       (frame-script
-        (cl-base64:usb8-array-to-base64-string
-         (make-array length :element-type '(unsigned-byte 8) :displaced-to octets)
-         :columns 0)))
-      (incf (frames mode)))))
+        (used (frame-length mode)))
+    (when (and buffer (find buffer (buffer-list) :test #'eq) (plusp used))
+      ;; Shared memory skips the base64 script. An older libcl-cef has no
+      ;; such call, and the page still accepts the script.
+      (unless (ffi-buffer-post-bytes buffer "nyxt-terminal-frame" octets :end used)
+        (ffi-buffer-evaluate-javascript-async
+         buffer
+         (frame-script
+          (cl-base64:usb8-array-to-base64-string
+           (make-array used :element-type '(unsigned-byte 8) :displaced-to octets)
+           :columns 0))))
+      (incf (frames mode))
+      t)))
+
+(defun request-frame (mode)
+  "Wake MODE's frame thread. The caller holds MODE's lock."
+  (setf (frame-requested-p mode) t)
+  (bt:condition-notify (frame-cond mode)))
 
 (defun frame-loop (mode)
-  "Publish a viewport about sixty times a second."
-  (loop
-    (sleep 0.016)
-    (handler-case
+  "Publish a viewport when the emulator changes.
+The first change is drawn immediately. Changes that arrive in the same
+sixtieth of a second share the next frame."
+  (let ((next 0))
+    (loop
+      (bt:with-lock-held ((lock mode))
         (unless (running-p mode)
           (return))
-      (error ()
-        (return)))
-    (handler-case (publish-frame mode)
-      (error (condition)
-        (log:debug "Terminal frame failed: ~a" condition)))))
+        (unless (frame-requested-p mode)
+          (bt:condition-wait (frame-cond mode) (lock mode) :timeout 0.05))
+        (unless (running-p mode)
+          (return))
+        (setf (frame-requested-p mode) nil))
+      (let ((now (get-internal-real-time)))
+        (when (< now next)
+          (sleep (/ (- next now) internal-time-units-per-second))))
+      (bt:with-lock-held ((lock mode))
+        (setf (frame-requested-p mode) nil))
+      (handler-case (publish-frame mode)
+        (error (condition)
+          (log:debug "Terminal frame failed: ~a" condition)))
+      (setf next (+ (get-internal-real-time)
+                    (floor internal-time-units-per-second 60))))))
 
 (defun feed-octets (mode octets)
   "Write OCTETS into MODE's emulator and count them."
   (when (plusp (length octets))
-    (let ((start (get-internal-real-time)))
+    (let ((started (get-internal-real-time)))
       (bt:with-lock-held ((lock mode))
         (when (screen mode)
           (cl-libghostty:terminal-write (screen mode) octets)
           (incf (bytes-in mode) (length octets))
-          (incf (write-ticks mode) (- (get-internal-real-time) start))
+          (incf (write-ticks mode) (- (get-internal-real-time) started))
           (when (selection-start mode)
             (setf (selection-start mode) nil
                   (selection-end mode) nil
-                  (selection-dirty-p mode) t)))))))
+                  (selection-dirty-p mode) t))
+          (request-frame mode))))))
 
 (defun accept-output (mode octets)
   "Emulate OCTETS from the pseudoterminal."
   (feed-octets mode octets))
+
+(defparameter *terminal-padding* 3
+  "CSS pixels of space around the terminal grid.")
 
 (defun vt-markup ()
   "Return the terminal page body."
@@ -466,21 +593,24 @@ cursor, then one 12-byte cell: codepoint, foreground, background."
         :overflow "hidden"
         :background ,theme:background-color
         :color ,theme:on-background-color)
-      '("#terminal"
+      `("#terminal"
+        :position "relative"
+        :box-sizing "border-box"
         :height "100%"
         :width "100%"
-        :display "flex"
-        :align-items "center"
-        :justify-content "center")
-'("canvas"
-  :display "block"
-  :flex "none"
-  :outline "none"))
+        :padding ,(format nil "~Apx" *terminal-padding*)
+        :overflow "hidden")
+      `("canvas"
+        :position "absolute"
+        :left ,(format nil "~Apx" *terminal-padding*)
+        :top ,(format nil "~Apx" *terminal-padding*)
+        :display "block"
+        :outline "none"))
     (:div :id "terminal"
           (:canvas :id "screen" :tabindex "0" :width "1" :height "1"))))
 
-(defparameter *default-font-size* 13
-  "Terminal face size in CSS pixels.")
+(defparameter *default-font-size* 12
+  "Terminal face size in CSS pixels. 12px is 9pt.")
 
 (defun vt-script (buffer)
   "Return the script that draws BUFFER's viewport with WebGL."
@@ -504,8 +634,10 @@ cursor, then one 12-byte cell: codepoint, foreground, background."
                 (rows 0)
                 (sent-cols 0)
                 (sent-rows 0)
+                (resize-observer nil)
                 (frames 0)
                 (screen-text "")
+                (screen-lines (array))
                 (css-cell-w 8)
                 (css-cell-h 18)
                 (device-cell-w 8)
@@ -856,6 +988,14 @@ cursor, then one 12-byte cell: codepoint, foreground, background."
                (ps:chain gl (viewport 0 0 (ps:@ canvas width) (ps:@ canvas height)))
                (ps:chain gl (clear-color bg-r bg-g bg-b 1))
                (ps:chain gl (clear (ps:@ gl "COLOR_BUFFER_BIT")))
+               ;; Keep each cell at its device size. Stretching the previous
+               ;; grid into the new canvas clips the left column and jumps.
+               (let ((grid-w (* cols device-cell-w))
+                     (grid-h (* rows device-cell-h)))
+                 (ps:chain gl (viewport 0
+                                        (- (ps:@ canvas height) grid-h)
+                                        grid-w
+                                        grid-h)))
                (ps:chain gl (uniform2f grid-location cols rows))
                (ps:chain gl (draw-arrays-instanced (ps:@ gl "TRIANGLES") 0 6 (* cols rows)))))
            (defun decode (b64)
@@ -866,71 +1006,196 @@ cursor, then one 12-byte cell: codepoint, foreground, background."
                    (loop for i from 0 below (ps:@ binary length)
                          do (setf (aref bytes i) (ps:chain binary (char-code-at i))))
                    bytes)))
-           (defun frame (b64)
-             (when gl
-               (let* ((bytes (decode b64))
-                      (view (ps:new (-data-view (ps:@ bytes buffer))))
-                      (n-cols (ps:chain view (get-uint16 0 t)))
-                      (n-rows (ps:chain view (get-uint16 2 t)))
-                      (count (* n-cols n-rows))
-                      (chars (array)))
-                 (when (or (null instance-floats)
-                           (< (ps:@ instance-floats length) (* count 8)))
-                   (setf instance-floats (ps:new (-float32-array (* count 8))))
-                   (ps:chain gl (bind-buffer (ps:@ gl "ARRAY_BUFFER") instance-buffer))
-                   (ps:chain gl (buffer-data (ps:@ gl "ARRAY_BUFFER")
-                                             (* count 8 4)
-                                             (ps:@ gl "DYNAMIC_DRAW"))))
-                 (loop for i from 0 below count
-                       for base = (+ 16 (* i 12))
-                       for cp = (ps:chain view (get-uint32 base t))
-                       for flags = (ps:chain view (get-uint8 (+ base 7)))
-                       for glyph = (glyph-index cp (if (> (logand flags 8) 0) 1 0))
-                       for origin = (* i 8)
-                       do (setf (aref instance-floats origin) glyph
-                                (aref instance-floats (+ origin 1))
-                                (/ (ps:chain view (get-uint8 (+ base 4))) 255)
-                                (aref instance-floats (+ origin 2))
-                                (/ (ps:chain view (get-uint8 (+ base 5))) 255)
-                                (aref instance-floats (+ origin 3))
-                                (/ (ps:chain view (get-uint8 (+ base 6))) 255)
-                                (aref instance-floats (+ origin 4))
-                                (/ (ps:chain view (get-uint8 (+ base 8))) 255)
-                                (aref instance-floats (+ origin 5))
-                                (/ (ps:chain view (get-uint8 (+ base 9))) 255)
-                                (aref instance-floats (+ origin 6))
-                                (/ (ps:chain view (get-uint8 (+ base 10))) 255)
-                                (aref instance-floats (+ origin 7))
-                                (logand flags 3))
-                          (ps:chain chars (push (ps:chain -string (from-code-point cp))))
-                          (when (= (ps:rem (+ i 1) n-cols) 0)
-                            (ps:chain chars (push "\n"))))
-                 (setf cols n-cols
-                       rows n-rows
-                       screen-text (ps:chain chars (join "")))
+           (defun store-cell (view base index)
+             (let* ((cp (ps:chain view (get-uint32 base t)))
+                    (flags (ps:chain view (get-uint8 (+ base 7))))
+                    (origin (* index 8)))
+               (setf (aref instance-floats origin)
+                     (glyph-index cp (if (> (logand flags 8) 0) 1 0))
+                     (aref instance-floats (+ origin 1))
+                     (/ (ps:chain view (get-uint8 (+ base 4))) 255)
+                     (aref instance-floats (+ origin 2))
+                     (/ (ps:chain view (get-uint8 (+ base 5))) 255)
+                     (aref instance-floats (+ origin 3))
+                     (/ (ps:chain view (get-uint8 (+ base 6))) 255)
+                     (aref instance-floats (+ origin 4))
+                     (/ (ps:chain view (get-uint8 (+ base 8))) 255)
+                     (aref instance-floats (+ origin 5))
+                     (/ (ps:chain view (get-uint8 (+ base 9))) 255)
+                     (aref instance-floats (+ origin 6))
+                     (/ (ps:chain view (get-uint8 (+ base 10))) 255)
+                     (aref instance-floats (+ origin 7))
+                     (logand flags 3))
+               (ps:chain -string (from-code-point cp))))
+           (defun join-screen ()
+             (if (> (ps:@ screen-lines length) 0)
+                 (ps:+ (ps:chain screen-lines (join "\n")) "\n")
+                 ""))
+           (defun apply-rows (view byte-length n-cols n-rows)
+             ;; A partial frame patches rows the page already has. A different
+             ;; grid size is ignored so a resize cannot paint a short row over
+             ;; the new screen.
+             (when (and (= n-cols cols)
+                        (= n-rows rows)
+                        instance-floats
+                        (= (ps:@ screen-lines length) rows))
+               (let ((row-count (ps:chain view (get-uint16 10 t)))
+                     (stride (+ 4 (* n-cols 12))))
                  (ps:chain gl (bind-buffer (ps:@ gl "ARRAY_BUFFER") instance-buffer))
-                 (ps:chain gl (buffer-sub-data (ps:@ gl "ARRAY_BUFFER") 0
-                                               (ps:chain instance-floats
-                                                         (subarray 0 (* count 8)))))
+                 (loop for r from 0 below row-count
+                       for record = (+ 16 (* r stride))
+                       when (<= (+ record stride) byte-length)
+                         do (let ((y (ps:chain view (get-uint16 record t)))
+                                  (chars (array)))
+                              (when (and (>= y 0) (< y rows))
+                                (loop for x from 0 below n-cols
+                                      do (ps:chain chars
+                                                   (push (store-cell
+                                                          view
+                                                          (+ record 4 (* x 12))
+                                                          (+ (* y n-cols) x)))))
+                                (setf (aref screen-lines y)
+                                      (ps:chain chars (join "")))
+                                (ps:chain gl
+                                          (buffer-sub-data
+                                           (ps:@ gl "ARRAY_BUFFER")
+                                           (* y n-cols 32)
+                                           (ps:chain instance-floats
+                                                     (subarray (* y n-cols 8)
+                                                               (* (+ y 1)
+                                                                  n-cols 8))))))))
+                 (setf screen-text (join-screen))
                  (draw)
                  (incf frames))))
-           (defun fit ()
-             (let* ((rect (ps:chain node (get-bounding-client-rect)))
+           (defun paint-frame (view byte-length)
+             (when gl
+               (let* ((n-cols (ps:chain view (get-uint16 0 t)))
+                      (n-rows (ps:chain view (get-uint16 2 t)))
+                      (count (* n-cols n-rows)))
+                 (if (= (ps:chain view (get-uint8 9)) 1)
+                     (apply-rows view byte-length n-cols n-rows)
+                     (progn
+                       (when (or (null instance-floats)
+                                 (< (ps:@ instance-floats length) (* count 8)))
+                         (setf instance-floats
+                               (ps:new (-float32-array (* count 8))))
+                         (ps:chain gl (bind-buffer (ps:@ gl "ARRAY_BUFFER")
+                                                   instance-buffer))
+                         (ps:chain gl (buffer-data (ps:@ gl "ARRAY_BUFFER")
+                                                   (* count 8 4)
+                                                   (ps:@ gl "DYNAMIC_DRAW"))))
+                       (setf screen-lines (array))
+                       (let ((chars (array)))
+                         (loop for i from 0 below count
+                               for base = (+ 16 (* i 12))
+                               do (ps:chain chars (push (store-cell view base i)))
+                                  (when (= (ps:rem (+ i 1) n-cols) 0)
+                                    (ps:chain screen-lines
+                                              (push (ps:chain chars (join ""))))
+                                    (setf chars (array)))))
+                       (setf cols n-cols
+                             rows n-rows
+                             screen-text (join-screen))
+                       (ps:chain gl (bind-buffer (ps:@ gl "ARRAY_BUFFER")
+                                                 instance-buffer))
+                       (ps:chain gl (buffer-sub-data
+                                     (ps:@ gl "ARRAY_BUFFER")
+                                     0
+                                     (ps:chain instance-floats
+                                               (subarray 0 (* count 8)))))
+                       (draw)
+                       (incf frames))))))
+           (defun frame (b64)
+             (when gl
+               (let ((bytes (decode b64)))
+                 (paint-frame (ps:new (-data-view (ps:@ bytes buffer)
+                                                 (ps:@ bytes byte-offset)
+                                                 (ps:@ bytes byte-length)))
+                              (ps:@ bytes length)))))
+           (defun frame-bytes (buffer)
+             (when (and gl buffer)
+               (paint-frame (ps:new (-data-view buffer))
+                            (ps:@ buffer byte-length))))
+           ;; Place the canvas on whole device pixels. A CSS size that does not
+           ;; map back to the bitmap makes the browser scale it, and that
+           ;; scale clips the left column.
+           (defun align-canvas (grid-w grid-h)
+             (let* ((dpr (or (ps:@ window device-pixel-ratio) 1))
+                    (css-w (/ grid-w dpr))
+                    (css-h (/ grid-h dpr))
+                    (box nil)
+                    (got-w 0)
+                    (got-h 0))
+               (setf (ps:@ canvas style width) (ps:+ css-w "px")
+                     (ps:@ canvas style height) (ps:+ css-h "px"))
+               (setf box (ps:chain canvas (get-bounding-client-rect))
+                     got-w (ps:chain -math (round (* (ps:@ box width) dpr)))
+                     got-h (ps:chain -math (round (* (ps:@ box height) dpr))))
+               (when (/= got-w grid-w)
+                 (setf css-w (+ css-w (/ (* (- grid-w got-w) 0.5) dpr))
+                       (ps:@ canvas style width) (ps:+ css-w "px")))
+               (when (/= got-h grid-h)
+                 (setf css-h (+ css-h (/ (* (- grid-h got-h) 0.5) dpr))
+                       (ps:@ canvas style height) (ps:+ css-h "px")))))
+           (defun fit (device-w device-h)
+             (let* ((dpr (or (ps:@ window device-pixel-ratio) 1))
+                    (rect (ps:chain node (get-bounding-client-rect)))
+                    (pad (ps:lisp *terminal-padding*))
+                    (pad-dev (ps:chain -math (round (* pad dpr))))
+                    (have-device (and (= (ps:typeof device-w) "number")
+                                      (= (ps:typeof device-h) "number")
+                                      (> device-w 0)
+                                      (> device-h 0)))
+                    (content-left (+ (* (ps:@ rect left) dpr) pad-dev))
+                    (content-top (+ (* (ps:@ rect top) dpr) pad-dev))
+                    (left-dev (ps:chain -math (ceil content-left)))
+                    (top-dev (ps:chain -math (ceil content-top)))
+                    (right-dev (ps:chain -math
+                                         (floor (- (* (+ (ps:@ rect left)
+                                                         (ps:@ rect width))
+                                                      dpr)
+                                                   pad-dev))))
+                    (bottom-dev (ps:chain -math
+                                          (floor (- (* (+ (ps:@ rect top)
+                                                          (ps:@ rect height))
+                                                       dpr)
+                                                    pad-dev))))
+                    (avail-w (ps:chain -math
+                                       (max 0 (if have-device
+                                                  (- device-w (- left-dev content-left))
+                                                  (- right-dev left-dev)))))
+                    (avail-h (ps:chain -math
+                                       (max 0 (if have-device
+                                                  (- device-h (- top-dev content-top))
+                                                  (- bottom-dev top-dev)))))
                     (next-cols (ps:chain -math
                                          (max 2 (ps:chain -math
-                                                          (floor (/ (ps:@ rect width)
-                                                                    css-cell-w))))))
+                                                          (floor (/ avail-w
+                                                                    device-cell-w))))))
                     (next-rows (ps:chain -math
                                          (max 1 (ps:chain -math
-                                                          (floor (/ (ps:@ rect height)
-                                                                    css-cell-h))))))
-                    (dpr (or (ps:@ window device-pixel-ratio) 1))
+                                                          (floor (/ avail-h
+                                                                    device-cell-h))))))
                     (next-width (* next-cols device-cell-w))
-                    (next-height (* next-rows device-cell-h)))
-               (setf (ps:@ canvas style width)
-                     (ps:+ (/ next-width dpr) "px")
-                     (ps:@ canvas style height)
-                     (ps:+ (/ next-height dpr) "px"))
+                    (next-height (* next-rows device-cell-h))
+                    (box nil))
+               (setf (ps:@ canvas style left)
+                     (ps:+ (- (/ left-dev dpr) (ps:@ rect left)) "px")
+                     (ps:@ canvas style top)
+                     (ps:+ (- (/ top-dev dpr) (ps:@ rect top)) "px"))
+               (align-canvas next-width next-height)
+               (setf box (ps:chain canvas (get-bounding-client-rect)))
+               (when (and (< (ps:chain -math (round (* (ps:@ box width) dpr)))
+                             next-width)
+                          (> next-cols 2))
+                 (setf next-cols (- next-cols 1)
+                       next-width (* next-cols device-cell-w)))
+               (when (and (< (ps:chain -math (round (* (ps:@ box height) dpr)))
+                             next-height)
+                          (> next-rows 1))
+                 (setf next-rows (- next-rows 1)
+                       next-height (* next-rows device-cell-h)))
+               (align-canvas next-width next-height)
                (when (or (/= (ps:@ canvas width) next-width)
                          (/= (ps:@ canvas height) next-height))
                  (setf (ps:@ canvas width) next-width
@@ -979,9 +1244,9 @@ cursor, then one 12-byte cell: codepoint, foreground, background."
                                                                                       (ps:@ rect top))
                                                                                    (ps:@ rect height))
                                                                                 rows))))))))))
-           (defun selection-text (start end)
-             (let* ((x1 (ps:@ start x))
-                    (y1 (ps:@ start y))
+           (defun selection-text (origin end)
+             (let* ((x1 (ps:@ origin x))
+                    (y1 (ps:@ origin y))
                     (x2 (ps:@ end x))
                     (y2 (ps:@ end y))
                     (lines (ps:chain screen-text (split "\n")))
@@ -1065,14 +1330,22 @@ cursor, then one 12-byte cell: codepoint, foreground, background."
                      (ps:chain window (remove-event-listener "mouseup" on-up))
                      (ps:chain canvas (remove-event-listener "wheel" on-wheel))
                      (ps:chain canvas (remove-event-listener "paste" on-paste))
-                     (ps:chain window (remove-event-listener "resize" fit))))
+                     (ps:chain window (remove-event-listener "resize" fit))
+                     (when resize-observer
+                       (ps:chain resize-observer (disconnect)))))
              (setf (ps:@ window nyxt-vt)
                    (ps:create frame frame
+                              frame-bytes frame-bytes
                               font-size (ps:lisp font-size)
                               refit refit
                               text (lambda () screen-text)
                               frames (lambda () frames)
-                              error (lambda () (ps:chain gl (get-error)))))
+                              error (lambda () (ps:chain gl (get-error))))
+                   (ps:@ window cl-cef-bytes)
+                   (lambda (name buffer)
+                     (when (and (string= name "nyxt-terminal-frame")
+                                (ps:@ window nyxt-vt))
+                       (ps:chain window nyxt-vt (frame-bytes buffer)))))
              (ps:chain canvas (add-event-listener "keydown" on-key))
              (ps:chain canvas (add-event-listener "mousedown" on-down))
              (ps:chain window (add-event-listener "mousemove" on-move))
@@ -1081,6 +1354,20 @@ cursor, then one 12-byte cell: codepoint, foreground, background."
                                                   (ps:create passive ps:false)))
              (ps:chain canvas (add-event-listener "paste" on-paste))
              (ps:chain window (add-event-listener "resize" fit))
+             (when (ps:@ window -resize-observer)
+               (setf resize-observer
+                     (ps:new (-resize-observer
+                              (lambda (entries)
+                                (let* ((entry (aref entries 0))
+                                       (boxes (ps:@ entry device-pixel-content-box-size))
+                                       (box (and boxes (aref boxes 0))))
+                                  (if box
+                                      (fit (ps:@ box inline-size)
+                                           (ps:@ box block-size))
+                                      (fit)))))))
+               (ps:chain resize-observer
+                         (observe node
+                                  (ps:create box "device-pixel-content-box"))))
              (fit)
              (ps:chain canvas (focus))
              (send "ready" (ps:+ "buffer=" buffer-id))
@@ -1127,10 +1414,15 @@ cursor, then one 12-byte cell: codepoint, foreground, background."
   (bt:with-lock-held ((lock mode))
     (when (and (screen mode) (plusp columns) (plusp rows))
       (setf (columns mode) columns
-            (rows mode) rows)
+            (rows mode) rows
+            ;; The page's grid no longer matches the packed one. The next
+            ;; frame has to be complete or untouched rows stay blank.
+            (packed-columns mode) nil
+            (packed-rows mode) nil)
       (cl-libghostty:terminal-resize (screen mode) columns rows)
       (when (pty mode)
-        (terminal:resize (pty mode) rows columns)))))
+        (terminal:resize (pty mode) rows columns))
+      (request-frame mode))))
 
 (defun key-text (text mods)
   "Return TEXT when it should be encoded as characters."
@@ -1215,7 +1507,11 @@ cursor, then one 12-byte cell: codepoint, foreground, background."
              (when (and columns rows)
                (resize-screen mode columns rows))))
           ((string= action "ready")
-           (setf (page-ready-p mode) t)))))))
+           (bt:with-lock-held ((lock mode))
+             (setf (page-ready-p mode) t
+                   (packed-columns mode) nil
+                   (packed-rows mode) nil)
+             (request-frame mode))))))))
 
 (define-internal-scheme "nyxt-terminal"
     (lambda (url)
@@ -1284,6 +1580,15 @@ When NIL, Nyxt keybindings handle them. `toggle-terminal-keys' switches this.")
    (key-event nil :export nil :documentation "Reused key event.")
    (lock (bt:make-lock "terminal-vt") :export nil :documentation "Serializes emulator access.")
    (frame-thread nil :export nil :documentation "Thread that publishes viewports.")
+   (frame-cond
+    (bt:make-condition-variable :name "terminal-frame")
+    :export nil
+    :documentation "Wakes the frame thread when the emulator changes.")
+   (frame-requested-p
+    nil
+    :type boolean
+    :export nil
+    :documentation "Whether a viewport is waiting to be drawn.")
    (running-p nil :type boolean :export nil :documentation "Whether the frame thread should run.")
    (page-ready-p
     nil
@@ -1294,6 +1599,18 @@ When NIL, Nyxt keybindings handle them. `toggle-terminal-keys' switches this.")
    (rows 24 :type integer :export nil :documentation "Viewport height in cells.")
    (frame-octets nil :export nil :documentation "Packed viewport bytes.")
    (frame-length 0 :type integer :export nil :documentation "Used length of `frame-octets'.")
+   (packed-columns
+    nil
+    :type (or null integer)
+    :export nil
+    :documentation "Columns of the last full grid packed for the page.
+NIL until that grid is packed. A later change sends only its dirty rows
+when this still matches the viewport.")
+   (packed-rows
+    nil
+    :type (or null integer)
+    :export nil
+    :documentation "Rows of the last full grid packed for the page.")
    (bytes-in 0 :type integer :export nil :documentation "Octets fed to the emulator.")
    (write-ticks
     0
@@ -1343,28 +1660,79 @@ When NIL, Nyxt keybindings handle them. `toggle-terminal-keys' switches this.")
   "Return the column, row, and visibility of STATE's cursor."
   (multiple-value-list (cl-libghostty:render-cursor state)))
 
+(defun dirty-rows (mode rows)
+  "Return the viewport rows libghostty marked dirty since the last clean."
+  (cl-libghostty:row-iterator-load (render-state mode) (row-iterator mode))
+  (loop for y = (cl-libghostty:row-next-dirty (row-iterator mode))
+        while y
+        when (<= 0 y (1- rows))
+          collect y))
+
+(defun cursor-rows (previous current rows)
+  "Return the viewport rows occupied by PREVIOUS and CURRENT.
+Both are lists from `viewport-cursor'. A cursor move does not dirty a row,
+and the cursor is drawn by recoloring its cell, so those rows are sent again."
+  (loop for cursor in (list previous current)
+        for y = (second cursor)
+        when (and (integerp y) (<= 0 y (1- rows)))
+          collect y))
+
+(defun partial-frame-p (mode dirty selection-p columns rows)
+  "Return whether MODE can send changed rows instead of the whole grid.
+A full frame is required when DIRTY is `:FULL', SELECTION-P is true, or the
+page has not drawn this COLUMNS by ROWS grid yet. Selection highlight is
+applied while packing, so libghostty does not mark those rows dirty."
+  (and (not selection-p)
+       (not (eq dirty :full))
+       (eql (packed-columns mode) columns)
+       (eql (packed-rows mode) rows)))
+
+(defun rows-for-frame (mode cursor rows)
+  "Return the rows to send, or `:FULL' when more than half the screen changed."
+  (let ((ys (remove-duplicates
+             (append (dirty-rows mode rows)
+                     (cursor-rows (last-cursor mode) cursor rows)))))
+    (if (> (length ys) (max 1 (floor rows 2)))
+        :full
+        ys)))
+
 (defun publish-frame (mode)
   "Copy the screen into the render state and send it when cells or the cursor changed.
 A cursor move does not dirty any row, so the cursor is compared with the last
-frame."
+frame. A key repeat changes one row. That row is sent by itself once the page
+has the rest of the grid. The whole grid is sent when most rows changed, the
+selection changed, or the page has not drawn this size yet."
   (let ((dirty nil)
         (selection-p nil)
-        (cursor-moved nil))
+        (cursor-moved nil)
+        (sent nil))
     (bt:with-lock-held ((lock mode))
       (when (and (running-p mode) (page-ready-p mode) (screen mode))
         (setf selection-p (selection-dirty-p mode)
               (selection-dirty-p mode) nil
               dirty (cl-libghostty:render-state-update (render-state mode)
                                                        (screen mode)))
-        (let ((cursor (viewport-cursor (render-state mode))))
+        (let* ((cursor (viewport-cursor (render-state mode)))
+               (columns (or (cl-libghostty:render-columns (render-state mode))
+                            (columns mode)))
+               (rows (or (cl-libghostty:render-rows (render-state mode))
+                         (rows mode))))
           (setf cursor-moved (not (equal cursor (last-cursor mode))))
           (when (or selection-p cursor-moved (member dirty '(:partial :full)))
-            (pack-viewport mode)
+            (let ((ys (when (partial-frame-p mode dirty selection-p
+                                             columns rows)
+                        (rows-for-frame mode cursor rows))))
+              (if (consp ys)
+                  (pack-rows mode ys)
+                  (pack-viewport mode)))
             (note-screen-title mode)
             (setf (last-cursor mode) cursor)))))
     (when (or selection-p cursor-moved (member dirty '(:partial :full)))
-      (send-viewport mode)
+      (setf sent (send-viewport mode))
       (bt:with-lock-held ((lock mode))
+        (unless sent
+          (setf (packed-columns mode) nil
+                (packed-rows mode) nil))
         (when (and (member dirty '(:partial :full)) (render-state mode))
           (cl-libghostty:render-state-clean (render-state mode)))))))
 
@@ -1379,7 +1747,9 @@ frame."
 
 (defun free-screen (mode)
   "Release MODE's libghostty objects."
-  (setf (last-cursor mode) nil)
+  (setf (last-cursor mode) nil
+        (packed-columns mode) nil
+        (packed-rows mode) nil)
   (when (key-event mode)
     (cl-libghostty:key-event-free (key-event mode))
     (setf (key-event mode) nil))
@@ -1401,7 +1771,10 @@ frame."
 
 (defun stop-vt (mode)
   "Stop MODE's frame thread, shell, and emulator."
-  (setf (running-p mode) nil)
+  (bt:with-lock-held ((lock mode))
+    (setf (running-p mode) nil)
+    (when (frame-cond mode)
+      (bt:condition-notify (frame-cond mode))))
   (when (and (frame-thread mode)
              (bt:thread-alive-p (frame-thread mode))
              (not (eq (frame-thread mode) (bt:current-thread))))
