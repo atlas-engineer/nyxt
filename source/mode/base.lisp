@@ -38,7 +38,11 @@ This mode is a good candidate to be passed to `make-buffer'."
        "f11" 'toggle-fullscreen
        "f10" 'toggle-toolbars
        "C-Y" 'nyxt/mode/download:list-downloads
-       "C-space" 'execute-command)
+       "C-space" 'execute-command
+       "C-P b" 'nyxt/mode/buffer-listing:add-buffer-listing-panel
+       "C-P h" 'nyxt/mode/history:add-history-panel
+       "C-P H" 'nyxt/mode/history:add-buffer-history-panel
+       "C-P m" (read-from-string "nyxt/mode/bookmark:add-bookmark-panel"))
       keyscheme:cua
       (list
        "f5" 'reload-current-buffer
@@ -77,7 +81,11 @@ This mode is a good candidate to be passed to `make-buffer'."
        "S-{" 'switch-buffer-previous
        "S-}" 'switch-buffer-next
        "S-M-left" 'switch-buffer-previous
-       "S-M-right" 'switch-buffer-next)
+       "S-M-right" 'switch-buffer-next
+       "S-P b" 'nyxt/mode/buffer-listing:add-buffer-listing-panel
+       "S-P h" 'nyxt/mode/history:add-history-panel
+       "S-P H" 'nyxt/mode/history:add-buffer-history-panel
+       "S-P m" (read-from-string "nyxt/mode/bookmark:add-bookmark-panel"))
       keyscheme:emacs
       (list
        "C-x left" 'switch-buffer-previous
@@ -111,6 +119,10 @@ This mode is a good candidate to be passed to `make-buffer'."
        "C-x 5 1" 'delete-window
        "C-x C-f" 'nyxt/mode/file-manager:open-file
        "M-x" 'execute-command
+       "C-x 4 b" 'nyxt/mode/buffer-listing:add-buffer-listing-panel
+       "C-x 4 h" 'nyxt/mode/history:add-history-panel
+       "C-x 4 H" 'nyxt/mode/history:add-buffer-history-panel
+       "C-x 4 m" (read-from-string "nyxt/mode/bookmark:add-bookmark-panel")
        "M-1" (read-from-string "nyxt/mode/repeat:repeat-key")
        "M-2" (read-from-string "nyxt/mode/repeat:repeat-key")
        "M-3" (read-from-string "nyxt/mode/repeat:repeat-key")
@@ -142,6 +154,10 @@ This mode is a good candidate to be passed to `make-buffer'."
        "y u" 'copy-url
        "y t" 'copy-title
        ":" 'execute-command
+       "g p b" 'nyxt/mode/buffer-listing:add-buffer-listing-panel
+       "g p h" 'nyxt/mode/history:add-history-panel
+       "g p H" 'nyxt/mode/history:add-buffer-history-panel
+       "g p m" (read-from-string "nyxt/mode/bookmark:add-bookmark-panel")
        "1" (read-from-string "nyxt/mode/repeat:repeat-key")
        "2" (read-from-string "nyxt/mode/repeat:repeat-key")
        "3" (read-from-string "nyxt/mode/repeat:repeat-key")
@@ -151,5 +167,11 @@ This mode is a good candidate to be passed to `make-buffer'."
        "7" (read-from-string "nyxt/mode/repeat:repeat-key")
        "8" (read-from-string "nyxt/mode/repeat:repeat-key")
        "9" (read-from-string "nyxt/mode/repeat:repeat-key")
-       "Z Z" 'quit))))
+       "Z Z" 'quit)
+      keyscheme:vi-insert
+      (list
+       "C-P b" 'nyxt/mode/buffer-listing:add-buffer-listing-panel
+       "C-P h" 'nyxt/mode/history:add-history-panel
+       "C-P H" 'nyxt/mode/history:add-buffer-history-panel
+       "C-P m" (read-from-string "nyxt/mode/bookmark:add-bookmark-panel")))))
   (:toggler-command-p nil))
