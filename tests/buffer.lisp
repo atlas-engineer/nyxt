@@ -36,6 +36,16 @@
                       (keymaps:lookup-key
                        "shift-left"
                        (keymaps:get-keymap keyscheme:cua
+                                           (keyscheme-map (find-mode panel 'panel-mode)))))
+           (assert-eq 'shift-panel-left
+                      (keymaps:lookup-key
+                       "M-shift-left"
+                       (keymaps:get-keymap keyscheme:cua
+                                           (keyscheme-map (find-mode panel 'panel-mode)))))
+           (assert-eq 'shift-panel-right
+                      (keymaps:lookup-key
+                       "M-shift-right"
+                       (keymaps:get-keymap keyscheme:cua
                                            (keyscheme-map (find-mode panel 'panel-mode))))))
       (nyxt::buffer-delete (id panel)))))
 
@@ -86,3 +96,48 @@
     (assert-eq :near
                (nyxt::screen-rect-buffer
                 (nyxt::screen-rect-in-direction origin (list origin near far) :right)))))
+
+(define-test shift-panel-moves-through-the-row ()
+  (let* ((*browser* (make-instance 'browser))
+         (window (make-instance 'window))
+         (outer (make-instance 'panel-buffer :side :left :window window))
+         (inner (make-instance 'panel-buffer :side :left :window window))
+         (across (make-instance 'panel-buffer :side :right :window window))
+         (other "not-a-panel"))
+    (setf (nyxt::panel-buffers window) (list outer inner across other))
+    (shift-panel inner :right)
+    (assert-eq :right (side inner))
+    (assert-equal (list outer across inner other) (nyxt::panel-buffers window))
+    (shift-panel inner :right)
+    (assert-eq :right (side inner))
+    (assert-equal (list outer inner across other) (nyxt::panel-buffers window))
+    (shift-panel inner :right)
+    (assert-eq :right (side inner))
+    (assert-equal (list outer inner across other) (nyxt::panel-buffers window))
+    (shift-panel inner :left)
+    (assert-eq :right (side inner))
+    (assert-equal (list outer across inner other) (nyxt::panel-buffers window))
+    (shift-panel inner :left)
+    (assert-eq :left (side inner))
+    (assert-eq :right (side across))
+    (assert-equal (list outer inner across other) (nyxt::panel-buffers window))
+    (setf (nyxt::panel-buffers window) (list outer inner))
+    (shift-panel outer :left)
+    (assert-eq :left (side outer))
+    (assert-equal (list outer inner) (nyxt::panel-buffers window))
+    (shift-panel outer :right)
+    (assert-eq :left (side outer))
+    (assert-equal (list inner outer) (nyxt::panel-buffers window))
+    (setf (nyxt::panel-buffers window) (list outer))
+    (shift-panel outer :right)
+    (assert-eq :right (side outer))
+    (assert-equal (list outer) (nyxt::panel-buffers window))
+    (let ((alone (make-instance 'panel-buffer :side :right :window window)))
+      (setf (nyxt::panel-buffers window) (list alone))
+      (shift-panel alone :left)
+      (assert-eq :left (side alone))
+      (assert-equal (list alone) (nyxt::panel-buffers window))
+      (setf (nyxt::panel-buffers window) (list across))
+      (shift-panel alone :right)
+      (assert-eq :right (side across))
+      (assert-equal (list across) (nyxt::panel-buffers window)))))
