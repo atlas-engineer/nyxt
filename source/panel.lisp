@@ -284,34 +284,61 @@ navigation bindings of `base-mode'."
 
 (-> panel-chrome-css (theme:theme) string)
 (defun panel-chrome-css (theme)
-  "Return the stylesheet for a panel's header and buttons."
+  "Return the stylesheet for a panel's fixed menu bar and its buttons."
   (theme:themed-css theme
     '(html
       :background-color "transparent"
-      :height "100%")
+      :height "100%"
+      :overflow "hidden")
     `(body
+      :position "relative"
       :box-sizing "border-box"
       :background-color ,theme:surface-color
       :margin "0"
-      :min-height "100vh")
+      :padding "0"
+      :height "100%"
+      :overflow "hidden")
+    '("#nyxt-panel-chrome"
+      :position "absolute"
+      :z-index "2"
+      :top "11px"
+      :right "11px"
+      :left "11px"
+      :pointer-events "none"
+      :background "none")
+    '("#nyxt-panel-content"
+      :position "absolute"
+      :top "11px"
+      :right "11px"
+      :bottom "0"
+      :left "11px"
+      :box-sizing "border-box"
+      :overflow "auto"
+      :padding "54px 0 24px")
+    '("#nyxt-panel-content ul.list"
+      :margin-left "0"
+      :margin-right "0")
     `("#nyxt-panel-header"
-      :position "fixed"
-      :top "4px"
-      :left "0"
-      :right "0"
-      :z-index "6"
+      :pointer-events "auto"
       :box-sizing "border-box"
       :display "flex"
-      :align-items "flex-start"
+      :align-items "center"
       :justify-content "space-between"
       :gap "7px"
-      :padding "24px" "24px" "0"
-      :background-color "transparent"
+      :width "100%"
+      :padding "13px"
+      :background-color
+      ,(format nil "color-mix(in srgb, color-mix(in srgb, ~a 95%, ~a) 70%, transparent)"
+               theme:background-color-
+               theme:on-background-color)
+      :backdrop-filter "saturate(180%) blur(20px)"
+      :-webkit-backdrop-filter "saturate(180%) blur(20px)"
+      :border-radius "7px"
       :color ,(theme:on-background-color theme)
       :font-family ,(format nil "~s" (theme:font-family theme)))
     '("#nyxt-panel-title"
+      :flex "1"
       :min-width "0"
-      :margin-top "-3px"
       :overflow "hidden"
       :white-space "nowrap"
       :text-overflow "ellipsis"
@@ -322,8 +349,7 @@ navigation bindings of `base-mode'."
       :display "flex"
       :flex "none"
       :align-items "center"
-      :gap "2px"
-      :margin "-6px" "0" "0" "0")
+      :gap "2px")
     `(".nyxt-panel-button"
       :flex "none"
       :box-sizing "border-box"
@@ -344,7 +370,7 @@ navigation bindings of `base-mode'."
       :line-height "17px"
       :cursor "pointer")
     `(".nyxt-panel-button:hover"
-      :background-color ,(theme:background-color- theme))
+      :background-color ,(theme:background-color theme))
     `(".nyxt-panel-button:focus-visible"
       :outline "2px" "solid" ,(theme:action-color theme)
       :outline-offset "2px")))
@@ -429,25 +455,21 @@ hidden, because the panel header already names the page."
              (ps:chain chrome (append-child header))
              (let ((root (or (ps:@ document body)
                              (ps:@ document document-element))))
-               (when (and root (ps:@ root dataset nyxt-panel-offset))
-                 (setf (ps:@ root style padding-top) "")
-                 (delete (ps:@ root dataset nyxt-panel-offset)))
-               (when (and root (not (ps:@ root dataset nyxt-panel-pad)))
-                 (setf (ps:@ root dataset nyxt-panel-pad)
-                       (*string (or (parse-float
-                                     (ps:@ (ps:chain window (get-computed-style root))
-                                           padding-top))
-                                    0))))
-               (ps:chain root (append-child chrome))
                (when root
-                 (let ((base (or (parse-float (ps:@ root dataset nyxt-panel-pad)) 0)))
-                   (setf (ps:@ root style padding-top)
-                         (+ (max base (+ (ps:@ header offset-height) 24)) "px"))))))))))))
+                 (let ((content (ps:chain document (get-element-by-id "nyxt-panel-content"))))
+                   (unless content
+                     (setf content (ps:chain document (create-element "div")))
+                     (setf (ps:@ content id) "nyxt-panel-content")
+                     (ps:loop while (ps:@ root first-child)
+                        do (ps:chain content (append-child (ps:@ root first-child))))
+                     (ps:chain root (append-child content)))
+                   (ps:chain root (insert-before chrome content))))))))))))
 
 (export-always '*push-occluded-page-elements-p*)
 (defvar *push-occluded-page-elements-p* t
   "When non-nil, push page layout and scrollbars clear of floating panels and bars.")
 
+(export-always 'window-safe-area-insets)
 (-> window-safe-area-insets (window) (values integer integer integer integer &optional))
 (defun window-safe-area-insets (window)
   "Return the top, left, bottom, and right safe-area insets for WINDOW's active page."
@@ -667,10 +689,12 @@ hidden, because the panel header already names the page."
       (enable-panel-buffers window)))
   nil)
 
+(declaim (ftype (function (window) t) clear-focus-beacons))
 (defmethod (setf page-fullscreen-p) :after (value (window window))
   "Update container insets and corner rounding when page fullscreen state changes."
   (declare (ignore value))
-  (apply-page-container window))
+  (apply-page-container window)
+  (clear-focus-beacons window))
 
 (defmethod ffi-window-unfullscreen :after ((window window) &key (user-event-p t) &allow-other-keys)
   (when (and user-event-p (page-fullscreen-p window))
@@ -767,3 +791,91 @@ uses the unspecialized method, does not replace it."
     (when (and window (buffer window))
       (ffi-focus-buffer (buffer window))))
   nil)
+
+(define-parenscript-async flash-focus-beacon (buffer)
+  "Show a thin line across the top of BUFFER.
+The line starts dim, rises to full opacity, then flashes away."
+  (let ((accent (ps:lisp (theme:action-color (theme *browser*)))))
+    (when (ps:@ document document-element)
+      (let ((old (nyxt/ps:qs document "#nyxt-focus-beacon")))
+        (when old
+          (ps:chain old (remove))))
+      (let* ((mark (ps:chain document (create-element "div")))
+             (style (ps:@ mark style)))
+        (setf (ps:@ mark id) "nyxt-focus-beacon"
+              (ps:@ style position) "fixed"
+              (ps:@ style top) "0"
+              (ps:@ style left) "0"
+              (ps:@ style right) "0"
+              (ps:@ style height) "2px"
+              (ps:@ style background-color) accent
+              (ps:@ style opacity) "0.35"
+              (ps:@ style pointer-events) "none"
+              (ps:@ style z-index) "2147483647")
+        (ps:chain document document-element (append-child mark))
+        (ps:chain mark
+                  (add-event-listener
+                   "transitionend"
+                   (lambda (event)
+                     (when (and (ps:@ mark parent-node)
+                                (eql (ps:@ event property-name) "opacity"))
+                       (if (eql (ps:@ style opacity) "0")
+                           (ps:chain mark (remove))
+                           (ps:chain window
+                                     (set-timeout
+                                      (lambda ()
+                                        (when (ps:@ mark parent-node)
+                                          (setf (ps:@ style transition) "opacity 0.1s linear"
+                                                (ps:@ style opacity) "0")))
+                                      40)))))))
+        (ps:chain window
+                  (request-animation-frame
+                   (lambda ()
+                     (ps:chain window
+                               (request-animation-frame
+                                (lambda ()
+                                  (setf (ps:@ style transition) "opacity 0.22s ease"
+                                        (ps:@ style opacity) "1")))))))))))
+
+(define-parenscript-async remove-focus-beacon (buffer)
+  "Take the focus flash off BUFFER."
+  (when (ps:@ document document-element)
+    (let ((beacon (nyxt/ps:qs document "#nyxt-focus-beacon")))
+      (when beacon
+        (ps:chain beacon (remove))))))
+
+(defgeneric focus-beacon-buffer-p (buffer)
+  (:method ((buffer buffer))
+    (not (dead-buffer-p buffer)))
+  (:method ((buffer message-buffer))
+    t)
+  (:documentation "Return non-nil when BUFFER's view can draw the focus line.
+The status bar and the message bar are kept out of the buffer table, so
+`dead-buffer-p' does not mean their view is gone."))
+
+(-> clear-focus-beacons (window) t)
+(defun clear-focus-beacons (window)
+  "Take every focus flash off WINDOW."
+  (dolist (buffer (append (list (buffer window)
+                                (status-buffer window)
+                                (message-buffer window))
+                          (panel-buffers window)
+                          (active-prompt-buffers window)))
+    (when (and buffer (focus-beacon-buffer-p buffer))
+      (remove-focus-beacon buffer)))
+  nil)
+
+(defmethod on-signal-focus :around ((buffer buffer))
+  "Flash BUFFER when the keyboard arrives from another buffer.
+The page, panels, prompt, status bar, and message bar all flash."
+  (let ((previous (when-let ((window (window buffer)))
+                    (keyboard-buffer window))))
+    (prog1 (call-next-method)
+      (when (and previous
+                 (not (eq previous buffer))
+                 *browser*
+                 (theme *browser*)
+                 (focus-beacon-buffer-p buffer))
+        (when (focus-beacon-buffer-p previous)
+          (remove-focus-beacon previous))
+        (flash-focus-beacon buffer)))))
