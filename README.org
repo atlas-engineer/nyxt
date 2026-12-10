@@ -49,19 +49,8 @@ window.  Jump quickly through your open tabs to find what you need.
 Supported platforms:
 
 - GNU/Linux
-- macOS (in development)
+- macOS
 - Windows (in development)
-- FreeBSD (unofficial)
-
-** GNU/Linux
-
-The Nyxt team maintains the following distribution means:
-
-- [[https://flathub.org/apps/engineer.atlas.Nyxt][Nyxt on Flathub]]
-
-[[https://repology.org/project/nyxt/versions][Non-official distribution means are supported by the community as well]].  We're
-not accountable for their quality, so we kindly ask to report issues to the
-maintainers of those packaging efforts.
 
 * Contributing
 
