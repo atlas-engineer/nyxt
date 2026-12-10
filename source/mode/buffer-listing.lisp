@@ -118,8 +118,6 @@ The handlers are the ones `status-buffer' uses for its tabs."
       (:nstyle
         '("ul.list > li > a"
           :padding-right "62px")
-        '("ul.list a span:first-of-type"
-          :font-size "13px")
         `("ul.list > li:hover > a"
           :background-color ,theme:background-color-
           :opacity "1")
@@ -164,9 +162,8 @@ The handlers are the ones `status-buffer' uses for its tabs."
           :font-size "17px"
           :line-height "24px"
           :color ,theme:primary-color))
-      (when (include-in-buffer-list-p listing-buffer)
-        (render-menu 'buffer-listing-mode listing-buffer)
-        (:h1 "Buffers"))
+      (render-menu 'buffer-listing-mode listing-buffer)
+      (:h1 "Buffers")
       (user-interface:to-html listing))))
 
 (define-buffer-panel buffer-listing-panel (:title "Buffers")
