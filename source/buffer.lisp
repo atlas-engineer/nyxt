@@ -1437,6 +1437,7 @@ is ready before history and search completions."
     buffer))
 
 (define-command set-url-new-buffer (buffer)
+  "Set the URL in a new BUFFER, completing with history."
   (set-url buffer
            :default-action
            (lambda-command new-buffer-load* (suggestion-values)
