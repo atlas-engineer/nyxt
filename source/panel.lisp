@@ -314,10 +314,13 @@ navigation bindings of `base-mode'."
       :left "11px"
       :box-sizing "border-box"
       :overflow "auto"
-      :padding "54px 0 24px")
+      :padding "36px 0 24px")
     '("#nyxt-panel-content ul.list"
       :margin-left "0"
       :margin-right "0")
+    '("#nyxt-panel-content > :not(style)"
+      :margin-top "11px"
+      :padding-top "0")
     `("#nyxt-panel-header"
       :pointer-events "auto"
       :box-sizing "border-box"
@@ -326,7 +329,8 @@ navigation bindings of `base-mode'."
       :justify-content "space-between"
       :gap "7px"
       :width "100%"
-      :padding "13px"
+      :height "36px"
+      :padding "0 13px 0 17px"
       :background-color
       ,(format nil "color-mix(in srgb, color-mix(in srgb, ~a 95%, ~a) 70%, transparent)"
                theme:background-color-
@@ -392,11 +396,13 @@ hidden, because the panel header already names the page."
       :line-height "17px"
       :color ,theme:primary-color)
     '("h2"
+      :padding-left "17px"
       :font-size "17px"
       :font-weight "600"
       :line-height "24px")
     `("p.empty"
       :margin "0"
+      :padding-left "17px"
       :font-size "17px"
       :line-height "24px"
       :color ,theme:primary-color)))
