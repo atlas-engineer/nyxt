@@ -5,22 +5,39 @@
   (:documentation "Package for `buffer-listing-mode', mode for buffer listing."))
 (in-package :nyxt/mode/buffer-listing)
 
-(-> buffer-stamp (buffer) list)
-(defun buffer-stamp (buffer)
-  "Return the parts of BUFFER the list shows."
-  (list (title buffer) (render-url (url buffer))))
+(-> shown-buffer (buffer) (maybe buffer))
+(defun shown-buffer (listing-buffer)
+  "Return the buffer shown in the window LISTING-BUFFER belongs to.
+A panel belongs to the window it is attached to. Any other buffer belongs to
+the window that shows it."
+  (when-let ((window (and listing-buffer (window listing-buffer))))
+    (let ((current (buffer window)))
+      (when (and current (not (dead-buffer-p current)))
+        current))))
+
+(-> buffer-stamp (buffer buffer) list)
+(defun buffer-stamp (buffer listing-buffer)
+  "Return the parts of BUFFER the list shows.
+Includes whether BUFFER is the one shown in LISTING-BUFFER's window."
+  (list (title buffer)
+        (render-url (url buffer))
+        (eq buffer (shown-buffer listing-buffer))))
 
 (-> buffer-row (buffer buffer) t)
-(defun buffer-row (buffer page)
-  "Return a row for BUFFER: its title, its address, and a close control."
+(defun buffer-row (buffer listing-buffer)
+  "Return a row for BUFFER: its title, its address, and a close control.
+The row of the buffer shown in LISTING-BUFFER's window is marked current."
   (let* ((url (render-url (url buffer)))
          (title (title buffer))
          (heading (if (str:emptyp title) url title))
          (detail (unless (string= heading url)
-                   url)))
+                   url))
+         (current-p (eq buffer (shown-buffer listing-buffer))))
     (make-instance
      'user-interface:element
      :tag :li
+     :html-class (when current-p "current")
+     :attributes (when current-p '(:aria-current "true"))
      :children
      (list (make-instance 'user-interface:element
                           :tag :a
@@ -30,7 +47,7 @@
                                     (ps:chain event (prevent-default))
                                     (nyxt/ps:lisp-eval
                                      (:title "switch-buffer"
-                                      :buffer page)
+                                      :buffer listing-buffer)
                                      (set-current-buffer buffer))
                                     nil)
                           :children
@@ -48,7 +65,7 @@
                           :action (ps:ps
                                     (nyxt/ps:lisp-eval
                                      (:title "close-buffer"
-                                      :buffer page)
+                                      :buffer listing-buffer)
                                      (delete-buffer :buffers buffer))))))))
 
 (define-mode buffer-listing-mode ()
@@ -58,8 +75,7 @@ Hosts `list-buffers' page."
     (make-instance 'user-interface:dynamic-element
                    :tag :p
                    :html-class "empty"
-                   :text "No buffers."
-                   :item-key #'buffer-stamp)
+                   :text "No buffers.")
     :export nil
     :documentation "The list shown on `list-buffers'.
 A `user-interface:dynamic-element'."))
@@ -69,9 +85,9 @@ A `user-interface:dynamic-element'."))
 (defun render-buffers (mode)
   "Show the buffers in MODE.
 The list element keeps a row it has already built."
-  (let ((page (buffer mode))
+  (let ((listing-buffer (buffer mode))
         (element (listing mode)))
-    (when (and *browser* page (not (dead-buffer-p page)))
+    (when (and *browser* listing-buffer (not (dead-buffer-p listing-buffer)))
       (user-interface:batch (element)
         (setf (user-interface:items element) (buffer-list))
         (if (plusp (length (user-interface:items element)))
@@ -88,6 +104,9 @@ The handlers are the ones `status-buffer' uses for its tabs."
   (setf (user-interface:template (listing mode))
         (lambda (buffer)
           (buffer-row buffer (buffer mode))))
+  (setf (user-interface:item-key (listing mode))
+        (lambda (buffer)
+          (buffer-stamp buffer (buffer mode))))
   (define-setf-handler document-buffer url mode
     (lambda (_)
       (declare (ignore _))
@@ -100,6 +119,11 @@ The handlers are the ones `status-buffer' uses for its tabs."
     (lambda (_)
       (declare (ignore _))
       (render-buffers mode)))
+  (define-setf-handler window buffer mode
+    (lambda (window)
+      (when-let ((listing-buffer (buffer mode)))
+        (when (eq window (window listing-buffer))
+          (render-buffers mode)))))
   (render-buffers mode))
 
 (defmethod disable ((mode buffer-listing-mode) &key)
@@ -124,6 +148,15 @@ The handlers are the ones `status-buffer' uses for its tabs."
         '("ul.list > li:hover::after"
           :background-color "transparent")
         '("ul.list > li:has(+ li:hover)::after"
+          :background-color "transparent")
+        `("ul.list > li.current > a"
+          :background-color ,theme:background-color-
+          :opacity "1")
+        '("ul.list > li.current > a span:first-of-type"
+          :font-weight "600")
+        '("ul.list > li.current::after"
+          :background-color "transparent")
+        '("ul.list > li:has(+ li.current)::after"
           :background-color "transparent")
         `("ul.list button.close"
           :position "absolute"
