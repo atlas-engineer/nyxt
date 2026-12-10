@@ -37,6 +37,11 @@
                        "shift-left"
                        (keymaps:get-keymap keyscheme:cua
                                            (keyscheme-map (find-mode panel 'panel-mode)))))
+           (assert-eq 'flash-focused-buffer
+                      (keymaps:lookup-key
+                       "C-M-space"
+                       (keymaps:get-keymap keyscheme:cua
+                                           (keyscheme-map (find-mode panel 'panel-mode)))))
            (assert-eq 'shift-panel-left
                       (keymaps:lookup-key
                        "M-shift-left"

@@ -188,6 +188,7 @@ navigation bindings of `base-mode'."
        "shift-right" 'focus-buffer-right
        "shift-up" 'focus-buffer-up
        "shift-down" 'focus-buffer-down
+       "C-M-space" 'flash-focused-buffer
        "M-shift-left" 'shift-panel-left
        "M-shift-right" 'shift-panel-right
        "f1 b" 'describe-bindings
@@ -916,7 +917,8 @@ The page, panels, prompt, status bar, and message bar all flash."
        "C-M-left" 'focus-buffer-left
        "C-M-right" 'focus-buffer-right
        "C-M-up" 'focus-buffer-up
-       "C-M-down" 'focus-buffer-down))))
+       "C-M-down" 'focus-buffer-down
+       "C-M-space" 'flash-focused-buffer))))
   (:toggler-command-p nil))
 
 (defmethod default-modes append ((buffer modable-auxiliary-buffer))
@@ -1171,3 +1173,17 @@ leaves PANEL where it is. PANEL's `side' changes when the step crosses the page.
 (define-command focus-buffer-down (buffer)
   "Focus the buffer below BUFFER."
   (focus-buffer-in-direction buffer :down))
+
+(define-command flash-focused-buffer (buffer)
+  "Flash the buffer that currently has keyboard focus."
+  (let ((focused (focused-buffer (or (window buffer) (current-window)))))
+    (cond
+      (focused
+       (when (and *browser*
+                  (theme *browser*)
+                  (focus-beacon-buffer-p focused))
+         (flash-focus-beacon focused))
+       focused)
+      (t
+       (echo "No focused buffer.")
+       nil))))

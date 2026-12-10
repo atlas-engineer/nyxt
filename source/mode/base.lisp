@@ -24,6 +24,7 @@ This mode is a good candidate to be passed to `make-buffer'."
        "shift-right" 'focus-buffer-right
        "shift-up" 'focus-buffer-up
        "shift-down" 'focus-buffer-down
+       "C-M-space" 'flash-focused-buffer
        "f1 r" 'manual
        "f1 t" 'tutorial
        "f1 a" 'describe-any

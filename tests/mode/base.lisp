@@ -20,7 +20,17 @@
   (assert-eq 'focus-buffer-up
              (mode-keyscheme-binding 'nyxt:focus-move-mode keyscheme:cua "C-M-up"))
   (assert-eq 'focus-buffer-down
-             (mode-keyscheme-binding 'nyxt:focus-move-mode keyscheme:emacs "shift-down")))
+             (mode-keyscheme-binding 'nyxt:focus-move-mode keyscheme:emacs "shift-down"))
+  (assert-eq 'flash-focused-buffer
+             (mode-keyscheme-binding 'nyxt:base-mode keyscheme:default "C-M-space"))
+  (assert-eq 'flash-focused-buffer
+             (mode-keyscheme-binding 'nyxt:base-mode keyscheme:emacs "C-M-space"))
+  (assert-eq 'flash-focused-buffer
+             (mode-keyscheme-binding 'nyxt:base-mode keyscheme:vi-normal "C-M-space"))
+  (assert-eq 'flash-focused-buffer
+             (mode-keyscheme-binding 'nyxt:focus-move-mode keyscheme:cua "C-M-space"))
+  (assert-eq 'flash-focused-buffer
+             (mode-keyscheme-binding 'nyxt:panel-mode keyscheme:emacs "C-M-space")))
 
 (defun mode-keyscheme-binding (mode-class keyscheme keyspec)
   (let ((mode (make-instance mode-class)))
