@@ -302,7 +302,7 @@ This is the expanded `download-directory'."
 (defmethod ffi-initialize ((browser cef-browser) urls startup-timestamp)
   (declare (ignore urls startup-timestamp))
   (log:debug "Initializing CEF Interface")
-  (let ((interface (make-instance 'cef:interface)))
+  (let ((interface browser))
     (setf cef:*interface* interface)
     (cleanup-isolated-view-caches interface)
     (configure-appimage-cef interface)
