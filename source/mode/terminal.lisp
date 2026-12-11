@@ -1515,14 +1515,17 @@ The shell runs on a pseudoterminal in this process. Output is emulated with
 libghostty-vt and drawn on a WebGL grid.
 The buffer title is the title the program sets. While another program is in the
 foreground, the title is that program's name.
-Keys go to the terminal. C-+ and C-= increase the font size, C-- decreases it,
-and C-0 restores it. C-M-z runs `toggle-terminal-keys', which gives the keys
-to Nyxt instead. The same binding sends them back."
+Keys go to the terminal. C-v and C-Shift-v paste the clipboard.
+C-+ and C-= increase the font size, C-- decreases it, and C-0 restores it.
+C-M-z runs `toggle-terminal-keys', which gives the keys to Nyxt instead. The
+same binding sends them back."
   ((keyscheme-map
     (define-keyscheme-map "terminal-mode" ()
       keyscheme:default
       (list
        "C-M-z" 'toggle-terminal-keys
+       "C-v" 'paste
+       "C-shift-v" 'paste
        "C-+" 'increase-font-size
        "C-=" 'increase-font-size
        "C-hyphen" 'decrease-font-size
@@ -1530,6 +1533,8 @@ to Nyxt instead. The same binding sends them back."
       keyscheme:vi-insert
       (list
        "C-M-z" 'toggle-terminal-keys
+       "C-v" 'paste
+       "C-shift-v" 'paste
        "C-+" 'increase-font-size
        "C-=" 'increase-font-size
        "C-hyphen" 'decrease-font-size
@@ -1902,6 +1907,16 @@ selection changed, or the page has not drawn this size yet."
     (set-font-size buffer (if mode
                               (or (font-size-default mode) *default-font-size*)
                               *default-font-size*))))
+
+(define-command paste (buffer)
+  "Paste the clipboard into BUFFER's terminal."
+  (let ((mode (find-mode buffer 'terminal-mode))
+        (text (clipboard-text)))
+    (when (and mode (pty mode) (stringp text) (plusp (length text)))
+      (terminal:enqueue-input
+       (pty mode)
+       (cl-libghostty:paste-encode
+        (babel:string-to-octets text :encoding :utf-8))))))
 
 (define-command-global toggle-terminal-keys (buffer)
   "Toggle whether keys go to the terminal or to Nyxt."
