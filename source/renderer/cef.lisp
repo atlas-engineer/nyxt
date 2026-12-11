@@ -1491,6 +1491,7 @@ Return nil when key must be discarded, e.g. for modifiers."
     ("PageDown" "pagedown")
     ("Home" "home")
     ("End" "end")
+    ("Insert" "insert")
     ("F1" "f1")
     ("F2" "f2")
     ("F3" "f3")
