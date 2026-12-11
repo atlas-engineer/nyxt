@@ -880,7 +880,7 @@ sixtieth of a second share the next frame."
              (setf gl (ps:chain canvas
                                 (get-context "webgl2"
                                              (ps:create antialias ps:false
-                                                        alpha ps:false
+                                                        alpha t
                                                         preserve-drawing-buffer t))))
              (when gl
                (let* ((program (ps:chain gl (create-program)))
