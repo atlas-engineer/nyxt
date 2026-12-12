@@ -83,6 +83,18 @@
         (assert-equal (list window) args)
         (assert-true runnable-p)))))
 
+(define-test status-buffer-marks-nosave ()
+  (let* ((*browser* (make-instance 'browser))
+         (page (make-instance 'nosave-buffer :title "Secret"))
+         (plain (make-instance 'web-buffer :title "Plain"))
+         (window (make-instance 'window :buffer page)))
+    (setf (gethash (id window) (nyxt::windows *browser*)) window)
+    (let ((html (format-status (status-buffer window))))
+      (assert-true (search "class=nosave" html))
+      (assert-true (search "M11.2 17.8L16.8 12.2" html)))
+    (setf (slot-value window 'buffer) plain)
+    (assert-false (search "class=nosave" (format-status (status-buffer window))))))
+
 (define-test auxiliary-buffers-have-focus-move-mode ()
   (let ((*browser* (make-instance 'browser)))
     (dolist (class '(status-buffer message-buffer))
