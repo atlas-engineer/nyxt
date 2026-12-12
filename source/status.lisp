@@ -26,6 +26,7 @@
    (glyph-reload (gethash "reload.svg" *static-data*))
    (glyph-lambda (gethash "lambda.svg" *static-data*))
    (glyph-plus (gethash "plus.svg" *static-data*))
+   (glyph-nosave (gethash "nosave.svg" *static-data*))
    (style
     (theme:themed-css (theme *browser*)
       '(:font-face :font-family "public sans" :font-style "normal" :font-weight
@@ -159,6 +160,16 @@
         :color ,theme:on-background-color)
       '("#url > span:empty"
         :display "none")
+      `("#url > .nosave"
+        :display "inline-flex"
+        :align-items "center"
+        :flex "none"
+        :height "22px"
+        :color ,theme:action-color)
+      '("#url > .nosave svg"
+        :display "block"
+        :height "22px"
+        :width "auto")
       '("#url > .loading"
         :display "inline-flex"
         :flex-direction "row"
@@ -444,6 +455,9 @@ By default, renders the loading mark when loading a URL."
                              (format nil "! ~a" (render-url url)))
                             (t (render-url url)))))
     (spinneret:with-html
+      (when (nosave-buffer-p buffer)
+        (:span :class "nosave" :title "This buffer leaves no browsing record."
+               (:raw (glyph-nosave status))))
       (:nbutton :buffer status
                 :callback-id "status-set-url"
                 :text url-display

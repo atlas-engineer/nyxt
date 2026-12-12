@@ -31,7 +31,11 @@ Important pieces of functionality are:
        "C-button4" 'zoom-page
        "C-hyphen" 'unzoom-page
        "C-button5" 'unzoom-page
-       "C-0" 'reset-page-zoom)
+       "C-0" 'reset-page-zoom
+       "M-left" 'nyxt/mode/history:history-backwards
+       "M-right" 'nyxt/mode/history:history-forwards
+       "M-[" 'nyxt/mode/history:history-backwards
+       "M-]" 'nyxt/mode/history:history-forwards)
       keyscheme:cua
       (list
        "C-M-s" 'select-frame-new-buffer
@@ -73,7 +77,9 @@ Important pieces of functionality are:
        "S-0" 'reset-page-zoom
        "S-M-c" 'open-inspector
        "S-M-i" 'open-inspector
-       "S-M-u" 'view-source)
+       "S-M-u" 'view-source
+       "S-[" 'nyxt/mode/history:history-backwards
+       "S-]" 'nyxt/mode/history:history-forwards)
       keyscheme:emacs
       (list
        "C-c C-s" 'select-frame-new-buffer
@@ -98,7 +104,9 @@ Important pieces of functionality are:
        "M-v" 'scroll-page-up
        "C-v" 'scroll-page-down
        "C-c C-e" 'nyxt/mode/input-edit:input-edit-mode
-       "C-u C-x C-f" 'edit-with-external-editor)
+       "C-u C-x C-f" 'edit-with-external-editor
+       "C-b" 'nyxt/mode/history:history-backwards
+       "C-f" 'nyxt/mode/history:history-forwards)
       keyscheme:vi-normal
       (list
        "g F" 'select-frame-new-buffer
@@ -128,7 +136,9 @@ Important pieces of functionality are:
        "pageup" 'scroll-page-up
        "C-f" 'scroll-page-down
        "space" 'scroll-page-down
-       "pagedown" 'scroll-page-down)))))
+       "pagedown" 'scroll-page-down
+       "H" 'nyxt/mode/history:history-backwards
+       "L" 'nyxt/mode/history:history-forwards)))))
 
 (define-configuration document-buffer
   ((default-modes (cons 'document-mode %slot-value%))))

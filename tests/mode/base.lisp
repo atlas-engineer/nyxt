@@ -94,9 +94,9 @@
                (mode-keyscheme-binding 'nyxt/mode/document:document-mode keyscheme:cua "S-0"))
     (assert-false (mode-keyscheme-binding 'nyxt/mode/document:document-mode keyscheme:emacs "S-c"))
     (assert-eq 'nyxt/mode/history:history-backwards
-               (mode-keyscheme-binding 'nyxt/mode/history:history-mode keyscheme:cua "S-["))
+               (mode-keyscheme-binding 'nyxt/mode/document:document-mode keyscheme:cua "S-["))
     (assert-eq 'nyxt/mode/history:history-forwards
-               (mode-keyscheme-binding 'nyxt/mode/history:history-mode keyscheme:cua "S-]"))
+               (mode-keyscheme-binding 'nyxt/mode/document:document-mode keyscheme:cua "S-]"))
     (assert-eq 'nyxt/mode/history:list-history
                (mode-keyscheme-binding 'nyxt/mode/history:history-mode keyscheme:cua "S-y"))
     (assert-false (mode-keyscheme-binding 'nyxt/mode/history:history-mode keyscheme:emacs "S-["))

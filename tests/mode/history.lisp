@@ -33,8 +33,20 @@
       (assert-eq 1 (length (nyxt/mode/history:visits mode)))
       (assert-string= "OK" (title (aref (nyxt/mode/history:visits mode) 0))))))
 
+(define-test nosave-buffer-omits-global-history ()
+  (let* ((*browser* (make-instance 'browser
+                                   :history-file
+                                   (make-instance 'history-file
+                                                  :profile (make-instance 'files:virtual-profile))))
+         (buffer (make-instance 'nosave-buffer))
+         (web (make-instance 'web-buffer)))
+    (assert-false (find 'nyxt/mode/history:history-mode (default-modes buffer)))
+    (assert-false (find-mode buffer 'nyxt/mode/history:history-mode))
+    (assert-true (find 'nyxt/mode/history:history-mode (default-modes web)))
+    (assert-eq 0 (length (history-vector *browser*)))))
+
 (defun history-binding (keyscheme keyspec)
-  (let ((mode (make-instance 'nyxt/mode/history:history-mode
+  (let ((mode (make-instance 'nyxt/mode/document:document-mode
                              :buffer (make-instance 'modable-buffer))))
     (keymaps:lookup-key keyspec
                         (keymaps:get-keymap keyscheme
