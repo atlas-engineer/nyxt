@@ -312,28 +312,12 @@ collected here."
                                 (ps:@ hit parent-node))))
          (eq hit element)))
      (defun nyxt-hint-viewport ()
-       (let ((host (nyxt/ps:qs-id document "nyxt-hints")))
-         (if host
-             (let ((rect (ps:chain host (get-bounding-client-rect))))
-               (if (and (> (ps:@ rect width) 0) (> (ps:@ rect height) 0))
-                   (ps:create :left (ps:@ rect left)
-                              :top (ps:@ rect top)
-                              :right (ps:@ rect right)
-                              :bottom (ps:@ rect bottom)
-                              :width (ps:@ rect width)
-                              :height (ps:@ rect height))
-                   (ps:create :left 0
-                              :top 0
-                              :right (ps:@ window inner-width)
-                              :bottom (ps:@ window inner-height)
-                              :width (ps:@ window inner-width)
-                              :height (ps:@ window inner-height))))
-             (ps:create :left 0
-                        :top 0
-                        :right (ps:@ window inner-width)
-                        :bottom (ps:@ window inner-height)
-                        :width (ps:@ window inner-width)
-                        :height (ps:@ window inner-height)))))
+       (ps:create :left 0
+                  :top 0
+                  :right (ps:@ window inner-width)
+                  :bottom (ps:@ window inner-height)
+                  :width (ps:@ window inner-width)
+                  :height (ps:@ window inner-height)))
      (defun nyxt-hint-classify (element right-align-p viewport)
        "Return an anchor, an off-screen marker, or nil.
 An anchor is in the viewport and not covered. Anything else with a box is
@@ -374,8 +358,8 @@ drawn later and stays hidden until the element is actually visible."
                                                      (/ (+ left right) 2)
                                                      (/ (+ top bottom) 2))))
                           (return-from nyxt-hint-classify
-                            (ps:create :left (- (if right-align-p right left) vp-left)
-                                       :top (- top vp-top)))
+                            (ps:create :left (if right-align-p right left)
+                                       :top top))
                           ;; Not on screen, or on screen but covered or clipped.
                           ;; Keep it for the background pass.
                           (setf offscreen-p t))))
