@@ -592,13 +592,16 @@ A prompt adopts the window's view. A web buffer's canvas color depends on
   ;; Chromium window, and that view cannot be moved into this window.
   ;; Panels load about:blank. The shared profile stores a zoom for that URL,
   ;; and a panel on the shared context renders at that zoom.
+  ;; A nosave buffer is isolated the same way, so its cookies stay off that
+  ;; profile. The view cache is removed when the buffer is deleted.
   ;; `cef:view' initialization runs before a subclass :after method, so a
   ;; prompt defers that browser and adopts the window's view afterwards.
   (let ((*defer-native-view-p* (defer-native-view-p buffer initargs)))
     (prog1 (apply #'call-next-method buffer
                   :alloy-p t
                   :isolated-context-p (or (auxiliary-buffer-p buffer)
-                                          (typep buffer 'panel-buffer))
+                                          (typep buffer 'panel-buffer)
+                                          (nosave-buffer-p buffer))
                   initargs)
       (when (and *defer-native-view-p* (prompt-buffer-p buffer))
         (adopt-prompt-view buffer)))))

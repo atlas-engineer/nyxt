@@ -125,7 +125,7 @@
                  (:file "buffer-listing")
                  (:file "message")
                  (:file "passthrough")
-                 (:file "document" :depends-on ("passthrough"))
+                 (:file "document" :depends-on ("passthrough" "history"))
                  (:file "hint" :depends-on ("document"))
                  (:file "search-buffer")
                  (:file "spell-check" :depends-on ("document"))

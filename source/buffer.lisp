@@ -806,6 +806,16 @@ Example:
   (:metaclass user-class)
   (:documentation "Buffer for browsing the web."))
 
+(define-class nosave-buffer (web-buffer)
+  ()
+  (:export-class-name-p t)
+  (:export-accessor-names-p t)
+  (:export-predicate-name-p t)
+  (:metaclass user-class)
+  (:documentation "A `web-buffer' that leaves no browsing record.
+`history-mode' stays off, so visits are not recorded. Cookies and site data
+are kept apart from other buffers."))
+
 (defmethod customize-instance :after
     ((buffer buffer) &key (browser *browser*) no-hook-p
      &allow-other-keys)
@@ -964,13 +974,11 @@ LOAD-URL-P controls whether to load URL right at buffer creation."
                           (default-new-buffer-url *browser*)
                           (quri:uri (nyxt-url 'new))))
          (url (url (if (url-empty-p url) default-url url)))
-         (buffer (apply #'make-instance
-                        buffer-class
+         (buffer (apply #'make-instance buffer-class
                         :title title
+                        :url url
                         :extra-modes modes
-                        (append (unless (url-empty-p url) (list :url url))
-                                (uiop:remove-plist-keys '(:title :modes :url)
-                                                        args)))))
+                        args)))
     (when load-url-p
       (ffi-buffer-load buffer url))
     buffer))
@@ -979,6 +987,16 @@ LOAD-URL-P controls whether to load URL right at buffer creation."
   "Switch to a new buffer.
 See `make-buffer'."
   (let ((buffer (make-buffer :url url)))
+    (set-current-buffer buffer)
+    buffer))
+
+(define-command make-nosave-buffer (&rest args &key &allow-other-keys)
+  "Create a buffer that leaves no browsing record."
+  (apply #'make-buffer :buffer-class 'nosave-buffer args))
+
+(define-command make-nosave-buffer-focus (&key (url (default-new-buffer-url *browser*)))
+  "Switch to a new buffer that leaves no browsing record."
+  (let ((buffer (make-nosave-buffer :url url)))
     (set-current-buffer buffer)
     buffer))
 

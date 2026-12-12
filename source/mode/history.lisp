@@ -23,38 +23,20 @@ A vector of `history-entry'.")
     :type integer
     :documentation "How many times this buffer's `visits' have grown.
 Set after `visits' grows. A `define-setf-handler' on it redraws an open
-buffer history panel.")
-   (keyscheme-map
-    (define-keyscheme-map "history-mode" ()
-      keyscheme:default
-      (list
-       "M-left" 'history-backwards
-       "M-right" 'history-forwards
-       "M-]" 'history-forwards
-       "M-[" 'history-backwards)
-      #+darwin keyscheme:cua
-      #+darwin
-      (list
-       "S-[" 'history-backwards
-       "S-]" 'history-forwards
-       "S-y" 'list-history)
-      keyscheme:emacs
-      (list
-       "C-b" 'history-backwards
-       "C-f" 'history-forwards)
-      keyscheme:vi-normal
-      (list
-       "H" 'history-backwards
-       "L" 'history-forwards)))))
+buffer history panel.")))
 
 (define-configuration context-buffer
   ((default-modes (cons 'history-mode %slot-value%))))
 
-(define-command history-backwards (buffer)
+(defmethod default-modes :around ((buffer nosave-buffer))
+  "Leave `history-mode' off a `nosave-buffer'."
+  (remove 'history-mode (call-next-method)))
+
+(define-command-global history-backwards (buffer)
   "Navigate backwards."
   (ffi-buffer-navigate-backwards buffer))
 
-(define-command history-forwards (buffer)
+(define-command-global history-forwards (buffer)
   "Navigate forwards."
   (ffi-buffer-navigate-forwards buffer))
 
@@ -294,7 +276,7 @@ The list element keeps a row it has already built."
   (ffi-buffer-load panel (quri:uri (nyxt-url 'list-buffer-history))))
 
 (defmethod add-url-to-history (url (mode history-mode) &key (title ""))
-  "Push URL to `history-vector' and to MODE's `visits'."
+  "Record URL in MODE's `visits' and in global history."
   (unless (blocked-p url mode)
     (let ((parsed (url url)))
       (unless (url-empty-p parsed)
@@ -305,8 +287,8 @@ The list element keeps a row it has already built."
             (with-slots (history-vector history-file) *browser*
               (vector-push-extend entry history-vector)
               (setf (files:content history-file) history-vector))
-            (vector-push-extend entry (visits mode))))
-        (note-history-changed)
+            (vector-push-extend entry (visits mode)))
+          (note-history-changed))
         (incf (visit-revision mode))
         url))))
 

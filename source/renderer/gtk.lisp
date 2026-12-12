@@ -62,10 +62,18 @@
   (:metaclass user-class)
   (:documentation "WebKit browser class."))
 
-(defmethod get-web-context ((browser gtk-browser) name)
+(defmethod get-web-context ((browser gtk-browser) name &key ephemeral-p)
   (alexandria:ensure-gethash name
                              (web-contexts browser)
-                             (make-web-context)))
+                             (make-web-context :ephemeral-p ephemeral-p)))
+
+(-> buffer-web-context (buffer) webkit:webkit-web-context)
+(defun buffer-web-context (buffer)
+  "Return the WebKit context for BUFFER.
+Every `nosave-buffer' shares one ephemeral context."
+  (if (nosave-buffer-p buffer)
+      (get-web-context *browser* "nosave" :ephemeral-p t)
+      (get-web-context *browser* "default")))
 
 (defmethod browser-schemes append ((browser gtk-browser))
   '("webkit" "webkit-pdfjs-viewer"))
@@ -397,10 +405,15 @@ that mode paints. Overlay buffers start transparent; every other buffer uses the
     :documentation "See `gtk-buffer' slot of the same name."))
   (:documentation "WebKit download class."))
 
-(defun make-web-context ()
-  (let* ((context (make-instance 'webkit:webkit-web-context
-                                 :website-data-manager
-                                 (make-instance 'webkit-website-data-manager)))
+(defun make-web-context (&key ephemeral-p)
+  "Return a WebKit context.
+EPHEMERAL-P keeps cookies and site data in memory."
+  (let* ((context (make-instance
+                   'webkit:webkit-web-context
+                   :website-data-manager
+                   (if ephemeral-p
+                       (webkit:webkit-website-data-manager-new-ephemeral)
+                       (make-instance 'webkit-website-data-manager))))
          (cookie-manager (webkit:webkit-web-context-get-cookie-manager context))
          (gtk-extensions-path (files:expand (make-instance 'gtk-extensions-directory))))
     (webkit:webkit-web-context-set-spell-checking-enabled context t)
@@ -444,11 +457,12 @@ that mode paints. Overlay buffers start transparent; every other buffer uses the
                                                           :callback (first callbacks)
                                                           :error-callback (second callbacks))))
              nyxt::*schemes*)
-    (webkit:webkit-cookie-manager-set-persistent-storage
-     cookie-manager
-     (uiop:native-namestring (files:expand (make-instance 'nyxt-data-directory
-                                                          :base-path "cookies")))
-     :webkit-cookie-persistent-storage-text)
+    (unless ephemeral-p
+      (webkit:webkit-cookie-manager-set-persistent-storage
+       cookie-manager
+       (uiop:native-namestring (files:expand (make-instance 'nyxt-data-directory
+                                                            :base-path "cookies")))
+       :webkit-cookie-persistent-storage-text))
     (setf (ffi-buffer-cookie-policy cookie-manager) (default-cookie-policy *browser*))
     context))
 
@@ -1719,7 +1733,7 @@ non-null pointer."
   (setf (gtk-object buffer)
         (configure-web-view
          (make-instance 'webkit:webkit-web-view
-                        :web-context (get-web-context *browser* "default"))
+                        :web-context (buffer-web-context buffer))
          (canvas-color buffer)))
   (when (document-buffer-p buffer)
     (setf (ffi-buffer-smooth-scrolling-enabled-p buffer) (smooth-scrolling buffer)))
