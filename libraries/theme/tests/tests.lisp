@@ -77,3 +77,28 @@
                               :primary-color "#686868"
                               :primary-color- "#555555")))
     (assert-string= "#555555" (theme:heading-color theme))))
+
+(define-test built-in-themes ()
+  (assert-eql 12 (length theme:+themes+))
+  (assert-eql 12 (length (remove-duplicates (mapcar #'first theme:+themes+))))
+  (dolist (entry theme:+themes+)
+    (destructuring-bind (symbol label) entry
+      (let ((theme (symbol-value symbol)))
+        (assert-true (and (stringp label) (plusp (length label))))
+        (assert-true (>= (theme:contrast-ratio (theme:on-background-color theme)
+                                               (theme:background-color theme))
+                         4.5))
+        (unless (member symbol '(theme:+light-theme+ theme:+dark-theme+))
+          (dolist (color (list (theme:primary-color theme)
+                               (theme:heading-color theme)
+                               (theme:action-color theme)
+                               (theme:success-color theme)
+                               (theme:warning-color theme)
+                               (theme:highlight-color theme)))
+            (assert-true (>= (theme:contrast-ratio color
+                                                   (theme:background-color theme))
+                             4.5)))))))
+  (assert-false (theme:dark-p theme:+light-theme+))
+  (assert-false (theme:dark-p theme:+eos-theme+))
+  (assert-true (theme:dark-p theme:+dark-theme+))
+  (assert-true (theme:dark-p theme:+hades-theme+)))

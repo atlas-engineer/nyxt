@@ -248,3 +248,211 @@ Example:
                  :on-logo-color "#FFFFFF"
                  :button-color "#434C5E"
                  :button-color- "#3B4252"))
+(export-always '+hades-theme+)
+(defvar +hades-theme+
+  (make-instance 'theme
+                 :background-color "#0D1117"
+                 :background-color- "#161B22"
+                 :background-color+ "#21262D"
+                 :on-background-color "#E6EDF3"
+                 :primary-color "#58A6FF"
+                 :secondary-color "#30363D"
+                 :action-color "#79C0FF"
+                 :success-color "#3FB950"
+                 :warning-color "#F85149"
+                 :highlight-color "#D29922"
+                 :heading-color "#79C0FF"
+                 :logo-color "#58A6FF"
+                 :button-color "#21262D"
+                 :button-color- "#30363D")
+  "Near-black surfaces with a cool blue accent.")
+
+(export-always '+athena-theme+)
+(defvar +athena-theme+
+  (make-instance 'theme
+                 :background-color "#282C34"
+                 :background-color- "#2C313A"
+                 :background-color+ "#3E4451"
+                 :on-background-color "#ABB2BF"
+                 :primary-color "#61AFEF"
+                 :secondary-color "#4B5263"
+                 :action-color "#56B6C2"
+                 :success-color "#98C379"
+                 :warning-color "#F07178"
+                 :highlight-color "#E5C07B"
+                 :heading-color "#61AFEF"
+                 :logo-color "#61AFEF"
+                 :button-color "#3E4451"
+                 :button-color- "#4B5263")
+  "Cool gray surfaces with a blue accent.")
+
+(export-always '+dionysus-theme+)
+(defvar +dionysus-theme+
+  (make-instance 'theme
+                 :background-color "#282A36"
+                 :background-color- "#343746"
+                 :background-color+ "#44475A"
+                 :on-background-color "#F8F8F2"
+                 :primary-color "#BD93F9"
+                 :secondary-color "#44475A"
+                 :action-color "#FF79C6"
+                 :success-color "#50FA7B"
+                 :warning-color "#FF5555"
+                 :highlight-color "#F1FA8C"
+                 :heading-color "#BD93F9"
+                 :logo-color "#BD93F9"
+                 :button-color "#44475A"
+                 :button-color- "#6272A4")
+  "Dark surfaces with purple and pink.")
+
+(export-always '+apollo-theme+)
+(defvar +apollo-theme+
+  (make-instance 'theme
+                 :background-color "#0F1419"
+                 :background-color- "#151A21"
+                 :background-color+ "#1F2430"
+                 :on-background-color "#BFBDB6"
+                 :primary-color "#E6B450"
+                 :secondary-color "#253340"
+                 :action-color "#59C2FF"
+                 :success-color "#AAD94C"
+                 :warning-color "#F07178"
+                 :highlight-color "#FFB454"
+                 :heading-color "#E6B450"
+                 :logo-color "#E6B450"
+                 :button-color "#1C212B"
+                 :button-color- "#253340")
+  "Deep blue-black with gold.")
+
+(export-always '+artemis-theme+)
+(defvar +artemis-theme+
+  (make-instance 'theme
+                 :background-color "#011627"
+                 :background-color- "#0B2942"
+                 :background-color+ "#1D3B53"
+                 :on-background-color "#D6DEEB"
+                 :primary-color "#82AAFF"
+                 :secondary-color "#1D3B53"
+                 :action-color "#7FDBCA"
+                 :success-color "#ADDB67"
+                 :warning-color "#EF5350"
+                 :highlight-color "#FFCB8B"
+                 :heading-color "#82AAFF"
+                 :logo-color "#82AAFF"
+                 :button-color "#0B2942"
+                 :button-color- "#1D3B53")
+  "Night navy with a moonlit blue.")
+
+(export-always '+demeter-theme+)
+(defvar +demeter-theme+
+  (make-instance 'theme
+                 :background-color "#282828"
+                 :background-color- "#3C3836"
+                 :background-color+ "#504945"
+                 :on-background-color "#EBDBB2"
+                 :primary-color "#FABD2F"
+                 :secondary-color "#504945"
+                 :action-color "#FE8019"
+                 :success-color "#B8BB26"
+                 :warning-color "#FF5C4A"
+                 :highlight-color "#83A598"
+                 :heading-color "#FABD2F"
+                 :logo-color "#FE8019"
+                 :button-color "#3C3836"
+                 :button-color- "#504945")
+  "Warm earth tones, gold and green.")
+
+(export-always '+aphrodite-theme+)
+(defvar +aphrodite-theme+
+  (make-instance 'theme
+                 :background-color "#1E1E2E"
+                 :background-color- "#313244"
+                 :background-color+ "#45475A"
+                 :on-background-color "#CDD6F4"
+                 :primary-color "#CBA6F7"
+                 :secondary-color "#45475A"
+                 :action-color "#F5C2E7"
+                 :success-color "#A6E3A1"
+                 :warning-color "#F38BA8"
+                 :highlight-color "#F9E2AF"
+                 :heading-color "#F5C2E7"
+                 :logo-color "#CBA6F7"
+                 :button-color "#313244"
+                 :button-color- "#45475A")
+  "Soft dark pastels, mauve and rose.")
+
+(export-always '+poseidon-theme+)
+(defvar +poseidon-theme+
+  (make-instance 'theme
+                 :background-color "#1A1B26"
+                 :background-color- "#24283B"
+                 :background-color+ "#292E42"
+                 :on-background-color "#C0CAF5"
+                 :primary-color "#7AA2F7"
+                 :secondary-color "#292E42"
+                 :action-color "#7DCFFF"
+                 :success-color "#9ECE6A"
+                 :warning-color "#F7768E"
+                 :highlight-color "#E0AF68"
+                 :heading-color "#7AA2F7"
+                 :logo-color "#7AA2F7"
+                 :button-color "#24283B"
+                 :button-color- "#292E42")
+  "Deep blue with a bright sea accent.")
+
+(export-always '+hephaestus-theme+)
+(defvar +hephaestus-theme+
+  (make-instance 'theme
+                 :background-color "#272822"
+                 :background-color- "#3E3D32"
+                 :background-color+ "#49483E"
+                 :on-background-color "#F8F8F2"
+                 :primary-color "#66D9EF"
+                 :secondary-color "#49483E"
+                 :action-color "#FD971F"
+                 :success-color "#A6E22E"
+                 :warning-color "#FF4F90"
+                 :highlight-color "#E6DB74"
+                 :heading-color "#FD971F"
+                 :logo-color "#FD971F"
+                 :button-color "#3E3D32"
+                 :button-color- "#49483E")
+  "Dark forge tones, orange and pink.")
+
+(export-always '+eos-theme+)
+(defvar +eos-theme+
+  (make-instance 'theme
+                 :background-color+ "#FFFFFF"
+                 :background-color "#EFF1F5"
+                 :background-color- "#E6E9EF"
+                 :on-background-color "#4C4F69"
+                 :primary-color "#8839EF"
+                 :secondary-color "#CCD0DA"
+                 :action-color "#1A56D0"
+                 :success-color "#1F7A28"
+                 :warning-color "#D20F39"
+                 :highlight-color "#9A5000"
+                 :heading-color "#8839EF"
+                 :logo-color "#FE640B"
+                 :button-color "#E6E9EF"
+                 :button-color- "#CCD0DA")
+  "Warm light surfaces, the color of dawn.")
+
+(export-always '+themes+)
+(defvar +themes+
+  '((+light-theme+ "Light")
+    (+dark-theme+ "Dark")
+    (+aphrodite-theme+ "Aphrodite")
+    (+apollo-theme+ "Apollo")
+    (+artemis-theme+ "Artemis")
+    (+athena-theme+ "Athena")
+    (+demeter-theme+ "Demeter")
+    (+dionysus-theme+ "Dionysus")
+    (+eos-theme+ "Eos")
+    (+hades-theme+ "Hades")
+    (+hephaestus-theme+ "Hephaestus")
+    (+poseidon-theme+ "Poseidon"))
+  "Built-in themes as (SYMBOL LABEL).
+SYMBOL names a theme variable in this package. LABEL is the name shown in
+settings. Light and dark come first. The rest are Greek deities, in alphabetic
+order.")

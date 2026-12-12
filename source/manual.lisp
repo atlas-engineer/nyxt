@@ -454,6 +454,10 @@ facilities provided by " (:nxref :package :theme) " and "
             ((theme theme:+dark-theme+
               :doc "Setting dark theme.
 The default is `theme:+light-theme+'."))))
+        (:p "Other built-in themes are named for Greek deities: Aphrodite, Apollo,
+Artemis, Athena, Demeter, Dionysus, Eos, Hades, Hephaestus, and Poseidon.
+Replace `theme:+dark-theme+' with `theme:+hades-theme+', or the same pattern
+for another name.")
 	(:p "There's also an option of creating a custom theme. For example, to set a theme
 to a midnight-like one, you can add this snippet
 to your configuration file:")
