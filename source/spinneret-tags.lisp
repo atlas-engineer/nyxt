@@ -55,17 +55,26 @@ forms in BUFFER."
                      collect (cons (nyxt:prini-to-string value)
                                    forms)))))))))
 
-(serapeum:-> %nselect-options ((nyxt:list-of list)) t)
-(defun %nselect-options (clauses)
-  "Produces a set of options for :nselect based on CLAUSES list."
-  (spinneret:with-html-string
-    (loop for (value display title) in (mapcar (alexandria:compose #'uiop:ensure-list
-                                                                   #'first)
-                                               clauses)
-          collect (:option
-                   :value (nyxt:prini-to-string value)
-                   (when title (list :title title))
-                   (string-capitalize (or display (nyxt:prini-to-string value)))))))
+(serapeum:-> %nselect-options ((nyxt:list-of list) &optional t) t)
+(defun %nselect-options (clauses &optional selected)
+  "Produces a set of options for :nselect based on CLAUSES list.
+When SELECTED prints the same as an option value, that option is selected."
+  (let ((selected-string (when selected
+                           (nyxt:prini-to-string selected))))
+    (spinneret:with-html-string
+      (loop for (value display title) in (mapcar (alexandria:compose #'uiop:ensure-list
+                                                                     #'first)
+                                                 clauses)
+            for value-string = (nyxt:prini-to-string value)
+            collect (:option
+                     :value value-string
+                     :attrs (append
+                             (when (and selected-string
+                                        (string= selected-string value-string))
+                               (list :selected t))
+                             (when title
+                               (list :title title)))
+                     (string-capitalize (or display value-string)))))))
 
 (defun %nselect-clauses (clauses)
   (cond
@@ -78,7 +87,8 @@ forms in BUFFER."
      (list clauses))
     (t clauses)))
 
-(deftag :nselect (body attrs &key default (id (alexandria:required-argument 'id))
+(deftag :nselect (body attrs &key default selected
+                       (id (alexandria:required-argument 'id))
                        (buffer (alexandria:required-argument 'buffer))
                        &allow-other-keys)
   "Generate <select> tag from the BODY resembling cond clauses.
@@ -86,6 +96,7 @@ forms in BUFFER."
 BODY is a list of forms, each given by ((VALUE DISPLAY TITLE) . FORMS).
 It expands to <option value=\"value\" title=\"title\">display</option> and runs
 FORMS when selected. DISPLAY and TITLE are optional literal strings.
+SELECTED is a form evaluating to the VALUE of the option to mark selected.
 
 In both cases, VALUEs should be literal (and printable) atoms. For instance,
 symbol, number, string, or keyword.
@@ -114,7 +125,7 @@ Example:
           :onchange (%nselect-onchange ,id ,buffer ,body-var)
           ,@(when default
               `((:option :selected t :disabled t ,default)))
-          (:raw (%nselect-options ,body-var)))))))
+          (:raw (%nselect-options ,body-var ,selected)))))))
 
 (serapeum:-> %nradio-onchange (list nyxt:buffer) t)
 (defun %nradio-onchange (onchange buffer)
