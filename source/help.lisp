@@ -79,6 +79,65 @@ The saved form sets `default-new-buffer-url' to a `quri:uri'."
     (echo "Update slot ~s to ~s. You might need to restart to experience the change."
           'default-new-buffer-url url-string)))
 
+(-> theme-choice () symbol)
+(defun theme-choice ()
+  "Symbol of the built-in theme currently in use.
+Falls back to `theme:+light-theme+' when the browser theme is not one of
+`theme:+themes+'."
+  (or (first (find-if (lambda (entry)
+                        (eq (theme *browser*)
+                            (symbol-value (first entry))))
+                      theme:+themes+))
+      'theme:+light-theme+))
+
+(-> theme-preview-colors (theme:theme) list)
+(defun theme-preview-colors (theme)
+  "Colors that sketch THEME, as (TITLE COLOR).
+Background and text come first, then primary and action. The other accents are
+status colors, so they are left out of the row."
+  (list (list "Background" (theme:background-color theme))
+        (list "Text" (theme:on-background-color theme))
+        (list "Primary" (theme:primary-color theme))
+        (list "Action" (theme:action-color theme))))
+
+(-> theme-settings-choices (buffer) null)
+(defun theme-settings-choices (buffer)
+  "Write radios for the built-in themes, in `theme:+themes+' order.
+Each radio shows the theme name and a square for every color from
+`theme-preview-colors'. Choosing one saves that theme with `auto-configure'."
+  (let ((selected (theme-choice)))
+    (spinneret:with-html
+      (:div :class "theme-choices"
+            :role "radiogroup"
+            :aria-label "Interface theme"
+            (dolist (entry theme:+themes+)
+              (destructuring-bind (symbol label) entry
+                (let* ((theme (symbol-value symbol))
+                       (form (list 'define-configuration 'browser
+                                   (list (list 'theme symbol))))
+                       (apply-theme (lambda ()
+                                      (auto-configure :form form))))
+                  (:label :class "theme-choice"
+                          (:input :class "radio-input"
+                                  :type "radio"
+                                  :name "theme"
+                                  :value (prini-to-string symbol)
+                                  :checked (eq symbol selected)
+                                  :onchange (ps:ps
+                                             (nyxt/ps:lisp-eval
+                                              (:title "theme choice"
+                                               :buffer buffer)
+                                              (funcall apply-theme))))
+                          (:div :class "theme-name" label)
+                          (:div :class "theme-swatches"
+                                :aria-hidden "true"
+                                (dolist (swatch (theme-preview-colors theme))
+                                  (destructuring-bind (title color) swatch
+                                    (:div :class "theme-swatch"
+                                          :title title
+                                          :style (format nil "background-color:~a"
+                                                         color)))))))))))))
+
 (define-internal-page-command-global common-settings (&key (section 'keybindings))
     (buffer "*Settings*" 'nyxt/mode/help:help-mode)
   "Display an interface to tweak frequently sought-after user options.
@@ -95,7 +154,7 @@ to the next."
     (spinneret:with-html-string
       (:nstyle
         `(body
-          :padding "10px"
+          :padding "10px 10px 122px"
           :color-scheme ,(if (theme:dark-p theme:theme) "dark" "light"))
         '("h1"
           :margin-bottom "17px")
@@ -225,36 +284,63 @@ to the next."
           :font-weight "400"
           :line-height "24px"
           :cursor "pointer")
-        `("table.settings select.button"
-          :appearance "none"
-          :display "inline-block"
-          :height "28px"
-          :margin "0"
-          :padding "0 28px 0 11px"
-          :border "none"
-          :border-radius "7px"
-          :background-color ,theme:button-color
-          :background-image ,(concatenate
-                              'string
-                              "linear-gradient(45deg, transparent 50%, currentColor 50%), "
-                              "linear-gradient(135deg, currentColor 50%, transparent 50%)")
-          :background-position "calc(100% - 16px) center, calc(100% - 11px) center"
-          :background-size "5px 5px, 5px 5px"
-          :background-repeat "no-repeat"
-          :box-shadow ,(format nil "inset 0 0 0 1px ~a" theme:background-color-)
-          :color ,theme:on-background-color
-          :font-size "17px"
-          :font-weight "600"
-          :line-height "24px"
-          :text-align "left"
-          :cursor "pointer"
-          :vertical-align "middle")
-        `("table.settings button.button:hover, table.settings select.button:hover"
+        `("table.settings button.button:hover"
           :background-color ,theme:button-color-)
-        `("table.settings button.button:focus-visible, table.settings select.button:focus-visible"
+        `("table.settings button.button:focus-visible"
           :outline "2px solid"
           :outline-color ,theme:action-color
-          :outline-offset "2px"))
+          :outline-offset "2px")
+        '("table.settings td.setting.theme-setting"
+          :height "auto"
+          :max-width "none"
+          :width "100%"
+          :overflow "visible"
+          :padding "7px 0")
+        '("table.settings .theme-choices"
+          :display "flex"
+          :flex-direction "column"
+          :width "100%"
+          :margin-top "7px")
+        '("table.settings .theme-choice"
+          :display "flex"
+          :justify-content "space-between"
+          :align-items "center"
+          :position "relative"
+          :box-sizing "border-box"
+          :width "100%"
+          :height "28px"
+          :margin "0"
+          :padding "0 11px"
+          :border-radius "7px"
+          :cursor "pointer"
+          :user-select "none")
+        '("table.settings .theme-name"
+          :font-size "17px"
+          :font-weight "400"
+          :line-height "24px"
+          :text-align "left"
+          :white-space "nowrap")
+        '("table.settings .theme-swatches"
+          :display "flex"
+          :align-items "center"
+          :gap "7px"
+          :margin-left "auto")
+        '("table.settings .theme-swatch"
+          :width "17px"
+          :height "17px"
+          :flex "none"
+          :border-radius "5px"
+          :box-shadow "inset 0 0 0 1px color-mix(in srgb, currentColor 20%, transparent)")
+        `("table.settings .theme-choice:hover"
+          :background-color ,theme:background-color-)
+        `("table.settings .theme-choice:has(.radio-input:checked)"
+          :background-color ,theme:background-color-)
+        `("table.settings .theme-choice:has(.radio-input:checked) .theme-name"
+          :font-weight "600")
+        `("table.settings .theme-choice:has(.radio-input:focus-visible)"
+          :outline "2px solid"
+          :outline-color ,theme:action-color
+          :outline-offset "1px"))
       (:div :class "page"
             (:h1 "Settings")
             (:p :class "lead" "These settings apply on restart.")
@@ -307,24 +393,10 @@ to the next."
                      (:tr :class "group"
                           (:th :colspan 2 :scope "rowgroup" "Appearance"))
                      (:tr
-                      (:td :class "setting"
+                      (:td :class "setting theme-setting" :colspan 2
                            (:span :class "name" "Interface")
-                           (:span :class "detail" "Nyxt's own pages and prompts."))
-                      (:td :class "control"
-                           (:nradio
-                            :name "theme"
-                            :checked (if (eq (theme *browser*) theme:+light-theme+)
-                                         'theme:+light-theme+
-                                         'theme:+dark-theme+)
-                            :buffer buffer
-                            '(theme:+light-theme+ "Light"
-                              (nyxt::auto-configure
-                               :form '(define-configuration browser
-                                       ((theme theme:+light-theme+)))))
-                            '(theme:+dark-theme+ "Dark"
-                              (nyxt::auto-configure
-                               :form '(define-configuration browser
-                                       ((theme theme:+dark-theme+))))))))
+                           (:span :class "detail" "Nyxt's own pages and prompts.")
+                           (theme-settings-choices buffer)))
                      (:tr
                       (:td :class "setting"
                            (:span :class "name" "Webpages")
