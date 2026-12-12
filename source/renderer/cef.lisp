@@ -880,6 +880,18 @@ The inset shifts the document down and is not a CSS environment variable."
                                   buffer))
     (cef:execute-javascript contents javascript)))
 
+(defmethod ffi-buffer-capture-snapshot ((buffer cef-buffer)
+                                        &key beyond-viewport-p
+                                             (max-width 480)
+                                             (max-height 4096)
+                                             (quality 80))
+  (with-web-contents (contents buffer)
+    (cef:capture-screenshot contents
+                            :beyond-viewport-p beyond-viewport-p
+                            :max-width max-width
+                            :max-height max-height
+                            :quality quality)))
+
 (defmethod ffi-buffer-post-bytes ((buffer cef-buffer) name octets &key (start 0) end)
   (with-web-contents (contents buffer)
     (cef:post-bytes contents name octets :start start :end end)))

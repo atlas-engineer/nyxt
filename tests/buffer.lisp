@@ -187,3 +187,11 @@
       (shift-panel alone :right)
       (assert-eq :right (side across))
       (assert-equal (list across) (nyxt::panel-buffers window)))))
+
+(define-test buffer-snapshots-start-empty ()
+  (let* ((*browser* (make-instance 'browser))
+         (buffer (make-instance 'web-buffer :title "Snapshots")))
+    (assert-eq nil (visible-snapshot buffer))
+    (assert-eq nil (document-snapshot buffer))
+    (assert-eq nil (update-visible-snapshot buffer))
+    (assert-eq nil (update-document-snapshot buffer))))

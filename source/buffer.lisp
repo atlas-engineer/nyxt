@@ -802,7 +802,18 @@ Example:
     nil
     :reader nil
     :writer t
-    :documentation "The keywords parsed from the current web buffer."))
+    :documentation "The keywords parsed from the current web buffer.")
+   (visible-snapshot
+    nil
+    :type (or null vector)
+    :documentation "Lossy WebP of the page currently on screen.
+NIL until a capture succeeds. Refreshed when the page finishes loading and
+when the window leaves this buffer.")
+   (document-snapshot
+    nil
+    :type (or null vector)
+    :documentation "Lossy WebP of the whole document, scaled to fit.
+NIL until a capture succeeds. Refreshed when the page finishes loading."))
   (:export-class-name-p t)
   (:export-accessor-names-p t)
   (:export-predicate-name-p t)

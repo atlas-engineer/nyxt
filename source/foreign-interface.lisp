@@ -244,6 +244,61 @@ See `scheme'."))
 (define-ffi-generic ffi-buffer-evaluate-javascript-async (buffer javascript &optional world-name)
   (:documentation "Asynchronous version of `ffi-buffer-evaluate-javascript'."))
 
+(define-ffi-generic ffi-buffer-capture-snapshot
+    (buffer &key beyond-viewport-p max-width max-height quality)
+  (:method ((buffer t) &key beyond-viewport-p max-width max-height quality)
+    (declare (ignore beyond-viewport-p max-width max-height quality))
+    nil)
+  (:documentation "Return lossy WebP bytes of BUFFER's page, or NIL.
+BEYOND-VIEWPORT-P is the whole document, scaled to fit MAX-WIDTH and
+MAX-HEIGHT. Otherwise the image is the visible page."))
+
+(export-always 'update-visible-snapshot)
+(-> update-visible-snapshot (web-buffer &key (:quality integer)) t)
+(defun update-visible-snapshot (buffer &key (quality 80))
+  "Store a lossy WebP of BUFFER's visible page in `visible-snapshot'.
+Return the bytes, or NIL when the renderer has no snapshot."
+  (when (and (web-buffer-p buffer) (not (dead-buffer-p buffer)))
+    (let ((bytes (ffi-buffer-capture-snapshot buffer :quality quality)))
+      (when (and (vectorp bytes) (plusp (length bytes)))
+        (setf (visible-snapshot buffer) bytes)))))
+
+(export-always 'update-document-snapshot)
+(-> update-document-snapshot (web-buffer &key (:max-width integer)
+                                         (:max-height integer)
+                                         (:quality integer))
+    t)
+(defun update-document-snapshot (buffer &key (max-width 480) (max-height 4096) (quality 80))
+  "Store a lossy WebP of BUFFER's whole document in `document-snapshot'.
+The image is scaled to fit MAX-WIDTH and MAX-HEIGHT. Return the bytes, or NIL."
+  (when (and (web-buffer-p buffer) (not (dead-buffer-p buffer)))
+    (let ((bytes (ffi-buffer-capture-snapshot buffer
+                                               :beyond-viewport-p t
+                                               :max-width max-width
+                                               :max-height max-height
+                                               :quality quality)))
+      (when (and (vectorp bytes) (plusp (length bytes)))
+        (setf (document-snapshot buffer) bytes)))))
+
+(defmethod on-signal-load-finished :after ((buffer web-buffer) url title)
+  "Capture the visible page and the whole document once the load has settled."
+  (declare (ignore title))
+  (unless (or (null url) (equal (quri:uri-scheme url) "about"))
+    (run-thread "buffer-snapshots"
+      (sleep 0.25)
+      (unless (dead-buffer-p buffer)
+        (update-visible-snapshot buffer)
+        (update-document-snapshot buffer)))))
+
+(defmethod ffi-window-set-buffer :before ((window window) (buffer buffer) &key &allow-other-keys)
+  "Keep a lossy WebP of the page the window is leaving."
+  (let ((previous (buffer window)))
+    (when (and (web-buffer-p previous)
+               (not (eq previous buffer))
+               (not (dead-buffer-p previous)))
+      (run-thread "visible-snapshot"
+        (update-visible-snapshot previous)))))
+
 (define-ffi-generic ffi-buffer-post-bytes (buffer name octets &key start end)
   (:method ((buffer t) name octets &key start end)
     (declare (ignore name octets start end))
