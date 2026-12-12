@@ -79,6 +79,28 @@ The saved form sets `default-new-buffer-url' to a `quri:uri'."
     (echo "Update slot ~s to ~s. You might need to restart to experience the change."
           'default-new-buffer-url url-string)))
 
+(-> theme-choice () symbol)
+(defun theme-choice ()
+  "Symbol of the built-in theme currently in use.
+Falls back to `theme:+light-theme+' when the browser theme is not one of
+`theme:+themes+'."
+  (or (first (find-if (lambda (entry)
+                        (eq (theme *browser*)
+                            (symbol-value (first entry))))
+                      theme:+themes+))
+      'theme:+light-theme+))
+
+(-> theme-settings-clauses () list)
+(defun theme-settings-clauses ()
+  "Menu clauses for the built-in themes, in `theme:+themes+' order."
+  (mapcar (lambda (entry)
+            (destructuring-bind (symbol label) entry
+              `((,symbol ,label)
+                (auto-configure
+                 :form ',(list 'define-configuration 'browser
+                               (list (list 'theme symbol)))))))
+          theme:+themes+))
+
 (define-internal-page-command-global common-settings (&key (section 'keybindings))
     (buffer "*Settings*" 'nyxt/mode/help:help-mode)
   "Display an interface to tweak frequently sought-after user options.
@@ -311,20 +333,11 @@ to the next."
                            (:span :class "name" "Interface")
                            (:span :class "detail" "Nyxt's own pages and prompts."))
                       (:td :class "control"
-                           (:nradio
-                            :name "theme"
-                            :checked (if (eq (theme *browser*) theme:+light-theme+)
-                                         'theme:+light-theme+
-                                         'theme:+dark-theme+)
+                           (:nselect
+                            :id "theme"
                             :buffer buffer
-                            '(theme:+light-theme+ "Light"
-                              (nyxt::auto-configure
-                               :form '(define-configuration browser
-                                       ((theme theme:+light-theme+)))))
-                            '(theme:+dark-theme+ "Dark"
-                              (nyxt::auto-configure
-                               :form '(define-configuration browser
-                                       ((theme theme:+dark-theme+))))))))
+                            :selected (theme-choice)
+                            (theme-settings-clauses))))
                      (:tr
                       (:td :class "setting"
                            (:span :class "name" "Webpages")
