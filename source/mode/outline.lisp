@@ -118,7 +118,9 @@ Each row is the heading, its text, and its depth. Blank headings are omitted."
   (spinneret:with-html-string
     (:nstyle
       `("ul.list > li.current > a"
-        :background-color ,theme:background-color-
+        :background-color ,(panel-bar-background theme:theme)
+        :backdrop-filter "saturate(180%) blur(20px)"
+        :-webkit-backdrop-filter "saturate(180%) blur(20px)"
         :opacity "1")
       '("ul.list > li.current > a span:first-of-type"
         :font-weight "600")

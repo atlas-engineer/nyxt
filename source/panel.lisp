@@ -279,6 +279,14 @@ navigation bindings of `base-mode'."
              :callback (lambda ()
                          (delete-panel-buffer panel)))))
 
+(export-always 'panel-bar-background)
+(-> panel-bar-background (theme:theme) string)
+(defun panel-bar-background (theme)
+  "Return the frosted fill of a panel title bar."
+  (format nil "color-mix(in srgb, color-mix(in srgb, ~a 95%, ~a) 70%, transparent)"
+          (theme:background-color- theme)
+          (theme:on-background-color theme)))
+
 (-> panel-chrome-css (theme:theme) string)
 (defun panel-chrome-css (theme)
   "Return the stylesheet for a panel's fixed menu bar and its buttons."
@@ -328,10 +336,7 @@ navigation bindings of `base-mode'."
       :width "100%"
       :height "36px"
       :padding "0 13px 0 17px"
-      :background-color
-      ,(format nil "color-mix(in srgb, color-mix(in srgb, ~a 95%, ~a) 70%, transparent)"
-               theme:background-color-
-               theme:on-background-color)
+      :background-color ,(panel-bar-background theme:theme)
       :backdrop-filter "saturate(180%) blur(20px)"
       :-webkit-backdrop-filter "saturate(180%) blur(20px)"
       :border-radius "7px"
