@@ -37,6 +37,16 @@
     (keymaps:lookup-key keyspec
                         (keymaps:get-keymap keyscheme (keyscheme-map mode)))))
 
+(define-test outline-panel-bindings ()
+  (assert-eq 'nyxt/mode/document:add-outline-panel
+             (mode-keyscheme-binding 'nyxt:base-mode keyscheme:default "C-P o"))
+  (assert-eq 'nyxt/mode/document:add-outline-panel
+             (mode-keyscheme-binding 'nyxt:base-mode keyscheme:emacs "C-x 4 o"))
+  (assert-eq 'nyxt/mode/document:add-outline-panel
+             (mode-keyscheme-binding 'nyxt:base-mode keyscheme:vi-normal "g p o"))
+  (assert-eq 'nyxt/mode/document:add-outline-panel
+             (mode-keyscheme-binding 'nyxt:base-mode keyscheme:vi-insert "C-P o")))
+
 (define-test cua-macos-keybindings ()
   (assert-eq 'make-buffer-focus
              (mode-keyscheme-binding 'nyxt:base-mode keyscheme:cua "C-t"))

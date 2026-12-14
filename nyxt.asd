@@ -126,6 +126,7 @@
                  (:file "message")
                  (:file "passthrough")
                  (:file "document" :depends-on ("passthrough" "history"))
+                 (:file "outline" :depends-on ("document"))
                  (:file "hint" :depends-on ("document"))
                  (:file "search-buffer")
                  (:file "spell-check" :depends-on ("document"))

@@ -44,7 +44,8 @@ This mode is a good candidate to be passed to `make-buffer'."
        "C-P h" 'nyxt/mode/history:add-history-panel
        "C-P H" 'nyxt/mode/history:add-buffer-history-panel
        "C-P m" (read-from-string "nyxt/mode/bookmark:add-bookmark-panel")
-       "C-P p" (read-from-string "nyxt/mode/minimap:add-minimap-panel"))
+       "C-P p" (read-from-string "nyxt/mode/minimap:add-minimap-panel")
+       "C-P o" 'nyxt/mode/document:add-outline-panel)
       keyscheme:cua
       (list
        "f5" 'reload-current-buffer
@@ -88,7 +89,8 @@ This mode is a good candidate to be passed to `make-buffer'."
        "S-P h" 'nyxt/mode/history:add-history-panel
        "S-P H" 'nyxt/mode/history:add-buffer-history-panel
        "S-P m" (read-from-string "nyxt/mode/bookmark:add-bookmark-panel")
-       "S-P p" (read-from-string "nyxt/mode/minimap:add-minimap-panel"))
+       "S-P p" (read-from-string "nyxt/mode/minimap:add-minimap-panel")
+       "S-P o" 'nyxt/mode/document:add-outline-panel)
       keyscheme:emacs
       (list
        "C-x left" 'switch-buffer-previous
@@ -127,6 +129,7 @@ This mode is a good candidate to be passed to `make-buffer'."
        "C-x 4 H" 'nyxt/mode/history:add-buffer-history-panel
        "C-x 4 m" (read-from-string "nyxt/mode/bookmark:add-bookmark-panel")
        "C-x 4 p" (read-from-string "nyxt/mode/minimap:add-minimap-panel")
+       "C-x 4 o" 'nyxt/mode/document:add-outline-panel
        "M-1" (read-from-string "nyxt/mode/repeat:repeat-key")
        "M-2" (read-from-string "nyxt/mode/repeat:repeat-key")
        "M-3" (read-from-string "nyxt/mode/repeat:repeat-key")
@@ -163,6 +166,7 @@ This mode is a good candidate to be passed to `make-buffer'."
        "g p H" 'nyxt/mode/history:add-buffer-history-panel
        "g p m" (read-from-string "nyxt/mode/bookmark:add-bookmark-panel")
        "g p p" (read-from-string "nyxt/mode/minimap:add-minimap-panel")
+       "g p o" 'nyxt/mode/document:add-outline-panel
        "1" (read-from-string "nyxt/mode/repeat:repeat-key")
        "2" (read-from-string "nyxt/mode/repeat:repeat-key")
        "3" (read-from-string "nyxt/mode/repeat:repeat-key")
@@ -179,5 +183,6 @@ This mode is a good candidate to be passed to `make-buffer'."
        "C-P h" 'nyxt/mode/history:add-history-panel
        "C-P H" 'nyxt/mode/history:add-buffer-history-panel
        "C-P m" (read-from-string "nyxt/mode/bookmark:add-bookmark-panel")
-       "C-P p" (read-from-string "nyxt/mode/minimap:add-minimap-panel")))))
+       "C-P p" (read-from-string "nyxt/mode/minimap:add-minimap-panel")
+       "C-P o" 'nyxt/mode/document:add-outline-panel))))
   (:toggler-command-p nil))

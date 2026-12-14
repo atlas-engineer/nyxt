@@ -44,6 +44,42 @@
     (assert-true (member "buffer" (funcall words 2) :test #'string=))
     (assert-false (member "buffer" (funcall words 1) :test #'string=))))
 
+(define-test outline-indent-steps-by-seventeen ()
+  (assert-equal 17 (nyxt/mode/document::outline-indent 1))
+  (assert-equal 34 (nyxt/mode/document::outline-indent 2))
+  (assert-equal 102 (nyxt/mode/document::outline-indent 6)))
+
+(define-test heading-index-follows-the-page ()
+  (assert-false (nyxt/mode/document::heading-index '() 0))
+  (assert-equal 0 (nyxt/mode/document::heading-index '(10 100 200) 0))
+  (assert-equal 0 (nyxt/mode/document::heading-index '(10 100 200) 10))
+  (assert-equal 1 (nyxt/mode/document::heading-index '(10 100 200) 150))
+  (assert-equal 2 (nyxt/mode/document::heading-index '(10 100 200) 200))
+  (assert-equal 0 (nyxt/mode/document::heading-index '(10 nil 200) 150))
+  (assert-equal 2 (nyxt/mode/document::heading-index '(10 nil 200) 250))
+  (assert-equal 1 (nyxt/mode/document::heading-index '(10 100 200) 90 :slop 20))
+  (assert-equal 2 (nyxt/mode/document::heading-index '(10 100 200) 1175
+                                                     :view-height 1000
+                                                     :scroll-height 2200))
+  (assert-equal 2 (nyxt/mode/document::heading-at-scroll '(10 100 200) 1175 1000 2200)))
+
+(define-test heading-keyword-line-prints-terms ()
+  (let ((heading (make-instance 'nyxt/mode/document::heading
+                                :keywords '(("package" . 2) ("download" . 1)))))
+    (assert-equal "package download"
+                  (nyxt/mode/document::heading-keyword-line heading))))
+
+(define-test heading-depth-reads-the-tag ()
+  (let* ((root (plump:parse "<h2>Install</h2><p>Download.</p><h6>Notes</h6>"))
+         (headings (coerce (clss:ordered-select "h2, h6" root) 'list)))
+    (assert-equal 2 (nyxt/mode/document::heading-depth (first headings)))
+    (assert-equal 6 (nyxt/mode/document::heading-depth (second headings)))
+    (assert-equal 1 (nyxt/mode/document::heading-depth nil))))
+
+(define-test add-outline-panel-command ()
+  (assert-true (fboundp 'nyxt/mode/document:add-outline-panel))
+  (assert-true (subtypep 'nyxt/mode/document:outline-panel 'panel-buffer)))
+
 (define-test toggle-document-mode ()
   (let ((buffer (make-instance 'modable-buffer)))
     (assert-true (enable-modes* 'nyxt/mode/document:document-mode buffer))

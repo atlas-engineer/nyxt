@@ -15,7 +15,7 @@ Important pieces of functionality are:
 - QR code generation.
 - Page source.
 - Buffer content summarization.
-- Heading navigation.
+- Heading navigation, including an outline panel of the current page.
 - Frame selection."
   ((visible-in-status-p nil)
    (keyscheme-map
@@ -369,7 +369,10 @@ The amount scrolled is determined by the buffer's `horizontal-scroll-distance'."
    (element nil :documentation "The header-representing element of `document-model'.")
    (buffer :documentation "The buffer to which this heading belongs.")
    (keywords :documentation "Keywords associated with this heading.")
-   (scroll-position :documentation "The scroll position of the heading."))
+   (scroll-position
+    nil
+    :documentation "Document Y of the heading, or NIL when it could not be measured.
+The outline and `current-heading' share this measurement."))
   (:documentation "A heading representation with all the attached metadata.
 The inner-text must not be modified, so that we can jump to the anchor of the same name."))
 
@@ -431,37 +434,146 @@ heading sinks."
          collect (heading-section-text heading (first rest)))
    :limit 5))
 
+(-> heading-depth (t) integer)
+(defun heading-depth (element)
+  "Return 1 through 6 for a heading ELEMENT, and 1 for anything else."
+  (if (not (plump:element-p element))
+      1
+      (let ((tag (plump:tag-name element)))
+        (or (and (= (length tag) 2)
+                 (char-equal (char tag 0) #\h)
+                 (let ((digit (digit-char-p (char tag 1))))
+                   (and digit (<= 1 digit 6) digit)))
+            1))))
+
+(-> heading-keyword-line (heading) string)
+(defun heading-keyword-line (heading)
+  "Return the keyword line shown for HEADING."
+  (format nil "~{~a~^ ~}"
+          (mapcar (lambda (entry)
+                    (if (consp entry) (car entry) entry))
+                  (keywords heading))))
+
+(-> heading-index (list real &key (:slop real)
+                        (:view-height (or null real))
+                        (:scroll-height (or null real)))
+    (maybe integer))
+(defun heading-index (offsets scroll-y &key (slop 0) view-height scroll-height)
+  "Return the index of the heading that contains SCROLL-Y.
+OFFSETS are document Y positions from top to bottom. NIL is a heading that
+could not be measured and is skipped. The last heading at or above SCROLL-Y,
+plus SLOP, is current. When the page is scrolled to the bottom, the last
+heading is current, because that heading may not be able to reach the top.
+When the page is above every heading, the first one is current. NIL when
+OFFSETS is empty."
+  (when offsets
+    (let ((limit (if (and view-height scroll-height
+                          (>= (+ scroll-y view-height) (- scroll-height 4)))
+                     most-positive-fixnum
+                     (+ scroll-y slop)))
+          (index 0)
+          (found nil))
+      (loop for offset in offsets
+            for i from 0
+            when (and (realp offset) (<= offset limit))
+              do (setf index i
+                       found t))
+      (if found index 0))))
+
+(-> heading-at-scroll (list real real real) (maybe integer))
+(defun heading-at-scroll (offsets scroll-y view-height scroll-height)
+  "Return the index of the heading at the top of the page.
+The outline marks this heading, and `current-heading' returns it."
+  (heading-index offsets scroll-y
+                 :slop 48
+                 :view-height view-height
+                 :scroll-height scroll-height))
+
+(-> heading-nyxt-id (heading) string)
+(defun heading-nyxt-id (heading)
+  "Return the page identifier of HEADING, or an empty string when it has none."
+  (or (and (element heading)
+           (nyxt/dom:get-nyxt-id (element heading)))
+      ""))
+
+(-> heading-offsets-script (list) string)
+(defun heading-offsets-script (ids)
+  "Return the script that reads scroll metrics and the document Y of each id in IDS.
+Document Y is the viewport top plus the scroll Y, so a heading stays put while
+the page scrolls."
+  (ps:ps
+    ((lambda ()
+       (let* ((y (or (ps:@ window scroll-y) 0))
+              (element (or (ps:@ document scrolling-element)
+                           (ps:@ document document-element)))
+              (ids (ps:lisp (cons 'ps:array
+                                  (mapcar (lambda (id)
+                                            (if (stringp id) id ""))
+                                          ids))))
+              (out (list y
+                         (or (ps:@ window inner-height) 0)
+                         (or (and element (ps:@ element scroll-height)) 0))))
+         (defun find-id (id)
+           (nyxt/ps:rqs-nyxt-id document id))
+         (dotimes (i (length ids))
+           (let ((node (find-id (aref ids i))))
+             (ps:chain out (push (if node
+                                     (+ (ps:@ (ps:chain node (get-bounding-client-rect))
+                                               top)
+                                        y)
+                                     nil)))))
+         out)))))
+
+(-> heading-offsets (buffer list) (or null cons))
+(defun heading-offsets (buffer ids)
+  "Return BUFFER's scroll Y, view height, scroll height, and the document Y of each id.
+An id that is not on the page is NIL. NIL when BUFFER is not finished loading."
+  (when (or (not (slot-exists-p buffer 'nyxt::status))
+            (eq (nyxt::status buffer) :finished))
+    (let ((value (ffi-buffer-evaluate-javascript buffer (heading-offsets-script ids))))
+      (when (and (consp value) (realp (first value)))
+        value))))
+
+(-> get-headings (&key (:buffer (or null buffer))) (values list (or null cons)))
 (defun get-headings (&key buffer)
+  "Return the h1 through h6 headings of BUFFER.
+Each heading's scroll position is its document Y. The second value is the page
+metrics from that same read: scroll Y, view height, and scroll height, then
+one document Y per heading."
   (when-let ((dom (and buffer (document-model buffer))))
     (let ((elements (coerce (clss:ordered-select "h1, h2, h3, h4, h5, h6" dom)
                             'list)))
-      (ps-labels :buffer buffer
-        ((heading-scroll-position
-          :buffer buffer (element)
-          (let ((id (ps:lisp (nyxt/dom:get-nyxt-id element))))
-            (if id
-                (let ((node (nyxt/ps:rqs-nyxt-id document id)))
-                  (if node
-                      (ps:@ (ps:chain node (get-bounding-client-rect)) y)
-                      0))
-                0))))
-        (loop for element in elements
-              for keywords in (heading-keyword-lists elements)
-              collect (make-instance 'heading
-                                     :inner-text (plump:text element)
-                                     :element element
-                                     :buffer buffer
-                                     :keywords keywords
-                                     :scroll-position (heading-scroll-position element)))))))
+      (when elements
+        (let* ((headings (loop for element in elements
+                               for keywords in (heading-keyword-lists elements)
+                               collect (make-instance 'heading
+                                                      :inner-text (plump:text element)
+                                                      :element element
+                                                      :buffer buffer
+                                                      :keywords keywords)))
+               (offsets (heading-offsets buffer (mapcar #'heading-nyxt-id headings))))
+          (when offsets
+            (mapc (lambda (heading position)
+                    (setf (scroll-position heading) position))
+                  headings
+                  (nthcdr 3 offsets)))
+          (values headings offsets))))))
 
+(-> current-heading (buffer) (maybe heading))
 (defun current-heading (buffer)
-  (when-let* ((scroll-position (document-scroll-position buffer))
-              (vertical-scroll-position (second scroll-position))
-              (headings (get-headings :buffer buffer)))
-    (first (sort headings
-                 (lambda (h1 h2)
-                   (< (abs (- (scroll-position h1) vertical-scroll-position))
-                      (abs (- (scroll-position h2) vertical-scroll-position))))))))
+  "Return the heading at the top of BUFFER.
+This is the heading the outline marks."
+  (multiple-value-bind (headings offsets) (get-headings :buffer buffer)
+    (when (and headings
+               (consp offsets)
+               (realp (second offsets))
+               (realp (third offsets)))
+      (let ((index (heading-at-scroll (nthcdr 3 offsets)
+                                      (first offsets)
+                                      (second offsets)
+                                      (third offsets))))
+        (when index
+          (nth index headings))))))
 
 (defun scroll-page-to-heading (heading)
   (set-current-buffer (buffer heading) :focus nil)
@@ -483,17 +595,10 @@ heading sinks."
 (defmethod prompter:object-attributes ((heading heading) (source heading-source))
   (declare (ignore source))
   `(("Title" ,(format nil "~a ~a"
-                      (make-string (typecase (element heading)
-                                     (nyxt/dom:h1-element 1)
-                                     (nyxt/dom:h2-element 2)
-                                     (nyxt/dom:h3-element 3)
-                                     (nyxt/dom:h4-element 4)
-                                     (nyxt/dom:h5-element 5)
-                                     (nyxt/dom:h6-element 6)
-                                     (t 0))
+                      (make-string (heading-depth (element heading))
                                    :initial-element #\*)
                       (title heading)))
-    ("Keywords" ,(format nil "~:{~a~^ ~}" (keywords heading)))))
+    ("Keywords" ,(heading-keyword-line heading))))
 
 (define-command jump-to-heading (buffer)
   "Jump to a particular heading, of type h1, h2, h3, h4, h5, or h6."
