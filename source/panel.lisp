@@ -385,8 +385,9 @@ navigation bindings of `base-mode'."
 (defun panel-content-css (theme)
   "Return the stylesheet for the page a panel shows.
 Row names are 13px, as on the buffer list, over an 11px address. A section
-heading matches the panel title at 17px. The page heading and mode menu stay
-hidden, because the panel header already names the page."
+heading matches the panel title at 17px. An annotation note is 13px, and its
+quoted passage is 11px. The page heading and mode menu stay hidden, because
+the panel header already names the page."
   (theme:themed-css theme
     '(".mode-menu, h1"
       :display "none")
@@ -402,6 +403,28 @@ hidden, because the panel header already names the page."
       :font-size "17px"
       :font-weight "600"
       :line-height "24px")
+    '("#nyxt-panel-content .source"
+      :margin-left "0"
+      :margin-right "0")
+    '("#nyxt-panel-content .source span.heading"
+      :font-size "13px")
+    '("#nyxt-panel-content ul.notes > li"
+      :margin-left "0"
+      :margin-right "0"
+      :min-height "0"
+      :padding "7px 97px 7px 17px")
+    '("#nyxt-panel-content ul.notes > li:first-child"
+      :padding-top "7px")
+    '("#nyxt-panel-content ul.notes > li:last-child"
+      :padding-bottom "7px")
+    '("#nyxt-panel-content ul.notes > li:not(:first-child)"
+      :min-height "0")
+    '("#nyxt-panel-content ul.notes .text"
+      :font-size "13px"
+      :line-height "17px")
+    '("#nyxt-panel-content ul.notes .snippet"
+      :font-size "11px"
+      :line-height "17px")
     `("p.empty"
       :margin "0"
       :padding-left "17px"

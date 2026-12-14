@@ -47,6 +47,16 @@
   (assert-eq 'nyxt/mode/document:add-outline-panel
              (mode-keyscheme-binding 'nyxt:base-mode keyscheme:vi-insert "C-P o")))
 
+(define-test annotation-panel-bindings ()
+  (assert-eq 'nyxt/mode/annotate:add-annotation-panel
+             (mode-keyscheme-binding 'nyxt:base-mode keyscheme:default "C-P a"))
+  (assert-eq 'nyxt/mode/annotate:add-annotation-panel
+             (mode-keyscheme-binding 'nyxt:base-mode keyscheme:emacs "C-x 4 a"))
+  (assert-eq 'nyxt/mode/annotate:add-annotation-panel
+             (mode-keyscheme-binding 'nyxt:base-mode keyscheme:vi-normal "g p a"))
+  (assert-eq 'nyxt/mode/annotate:add-annotation-panel
+             (mode-keyscheme-binding 'nyxt:base-mode keyscheme:vi-insert "C-P a")))
+
 (define-test cua-macos-keybindings ()
   (assert-eq 'make-buffer-focus
              (mode-keyscheme-binding 'nyxt:base-mode keyscheme:cua "C-t"))

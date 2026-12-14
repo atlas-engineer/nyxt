@@ -134,19 +134,69 @@ first. ANNOTATIONS are already newest first."
             (alex:read-file-into-string
              (asdf:system-relative-pathname :nyxt "assets/glyphs/edit.svg")))))
 
+(-> annotation-listed-page (buffer) (maybe buffer))
+(defun annotation-listed-page (buffer)
+  "Return the page beside BUFFER when BUFFER is a panel."
+  (when (panel-buffer-p buffer)
+    (when-let* ((window (window buffer))
+                (page (buffer window)))
+      (when (and (not (eq page buffer))
+                 (not (panel-buffer-p page))
+                 (not (dead-buffer-p page)))
+        page))))
+
+(-> annotation-current-url (buffer) (maybe quri:uri))
+(defun annotation-current-url (buffer)
+  "Return the URL of the page beside panel BUFFER."
+  (when-let ((page (annotation-listed-page buffer)))
+    (let ((url (url page)))
+      (typecase url
+        (quri:uri url)
+        (string (quri:uri url))
+        (t nil)))))
+
+(-> annotation-url-current-p ((maybe quri:uri) buffer) boolean)
+(defun annotation-url-current-p (url buffer)
+  "Whether URL is the page shown beside panel BUFFER."
+  (and (quri:uri-p url)
+       (when-let ((page (annotation-current-url buffer)))
+         (url-equal page url))))
+
+(-> annotation-open-script (buffer string) string)
+(defun annotation-open-script (buffer url-string)
+  "Return the script that loads URL-STRING in the page beside BUFFER."
+  (ps:ps
+    (ps:chain event (prevent-default))
+    (ps:chain event (stop-propagation))
+    (nyxt/ps:lisp-eval
+     (:title "open-annotation"
+      :buffer buffer)
+     (open-url-from-panel buffer url-string))
+    nil))
+
 (-> annotation-note (annotation buffer) t)
 (defun annotation-note (annotation buffer)
   "Return the row for ANNOTATION.
 The row is the comment, the highlighted passage, the tags and the date,
-and edit and delete."
-  (let ((text (str:trim (or (data annotation) "")))
-        (snippet (if (snippet-annotation-p annotation)
-                     (str:trim (or (snippet annotation) ""))
-                     ""))
-        (meta (annotation-meta annotation)))
+and edit and delete. In a panel, choosing the row loads its page, and a
+row for the page beside the panel is marked current."
+  (let* ((text (str:trim (or (data annotation) "")))
+         (snippet (if (snippet-annotation-p annotation)
+                      (str:trim (or (snippet annotation) ""))
+                      ""))
+         (meta (annotation-meta annotation))
+         (url (annotation-url annotation))
+         (panel-p (panel-buffer-p buffer))
+         (current-p (and panel-p (annotation-url-current-p url buffer)))
+         (classes (remove nil (list (and panel-p url "jump")
+                                    (and current-p "current")))))
     (make-instance
      'user-interface:element
      :tag :li
+     :html-class (and classes (str:join " " classes))
+     :attributes (when current-p '(:aria-current "true"))
+     :action (when (and panel-p url)
+               (annotation-open-script buffer (render-url url)))
      :children
      (append
       (unless (str:emptyp text)
@@ -175,6 +225,7 @@ and edit and delete."
                                   :attributes '(:type "button")
                                   :raw (edit-glyph)
                                   :action (ps:ps
+                                            (ps:chain event (stop-propagation))
                                             (nyxt/ps:lisp-eval
                                              (:title "edit-annotation"
                                               :buffer buffer)
@@ -185,6 +236,7 @@ and edit and delete."
                                   :text "×"
                                   :attributes '(:type "button")
                                   :action (ps:ps
+                                            (ps:chain event (stop-propagation))
                                             (nyxt/ps:lisp-eval
                                              (:title "delete-annotation"
                                               :buffer buffer)
@@ -192,7 +244,9 @@ and edit and delete."
 
 (-> annotation-section (list buffer) t)
 (defun annotation-section (group buffer)
-  "Return the section for GROUP: the page, then its notes."
+  "Return the section for GROUP: the page, then its notes.
+In a panel, the page link loads beside the panel. A section for that page
+is marked current."
   (destructuring-bind (url title notes) group
     (let* ((title (or title ""))
            (url-string (and url (render-url url)))
@@ -200,6 +254,8 @@ and edit and delete."
            (detail (and url-string
                         (not (string= heading url-string))
                         url-string))
+           (panel-p (and url-string (panel-buffer-p buffer)))
+           (current-p (annotation-url-current-p url buffer))
            (heading-element (make-instance 'user-interface:element
                                            :tag :span
                                            :html-class "heading"
@@ -211,14 +267,21 @@ and edit and delete."
       (make-instance
        'user-interface:element
        :tag :section
-       :html-class "annotation-group"
+       :html-class (if current-p
+                       "annotation-group current"
+                       "annotation-group")
+       :attributes (when current-p '(:aria-current "true"))
        :children
        (list (if url-string
                  (make-instance 'user-interface:element
                                 :tag :a
                                 :html-class "source"
                                 :title (or detail heading)
-                                :attributes (list :href url-string)
+                                :attributes (if panel-p
+                                                '(:href "#")
+                                                (list :href url-string))
+                                :action (when panel-p
+                                          (annotation-open-script buffer url-string))
                                 :children (list heading-element url-element))
                  (make-instance 'user-interface:element
                                 :tag :div
@@ -418,10 +481,13 @@ Nil shows every annotation. The function returns the annotations to show."))
 
 (-> annotation-item-key (annotation annotation-listing-mode) t)
 (defun annotation-item-key (annotation mode)
-  "Return the value that changes when ANNOTATION's page should be drawn again."
-  (let ((group (annotation-group-of annotation (visible-annotations mode))))
-    (when group
-      (mapcar #'annotation-stamp (third group)))))
+  "Return the value that changes when ANNOTATION's page should be drawn again.
+Includes whether that page is the one beside a panel."
+  (let ((group (annotation-group-of annotation (visible-annotations mode)))
+        (buffer (buffer mode)))
+    (when (and group buffer)
+      (list (mapcar #'annotation-stamp (third group))
+            (annotation-url-current-p (first group) buffer)))))
 
 (-> render-annotations (annotation-listing-mode) t)
 (defun render-annotations (mode)
@@ -445,7 +511,8 @@ a group it has already built."
                (user-interface:text element) nil))))))
 
 (defmethod enable ((mode annotation-listing-mode) &key)
-  "Keep MODE's list in step with the annotations file."
+  "Keep MODE's list in step with the annotations file.
+A panel also follows the page beside it, so the current URL stays marked."
   (let ((buffer (buffer mode)))
     (unless (listing mode)
       (setf (listing mode)
@@ -464,6 +531,14 @@ a group it has already built."
                     (uiop:pathname-equal (files:expand file)
                                          (files:expand page-file)))
             (render-annotations mode)))))
+    (define-setf-handler window buffer mode
+      (lambda (window)
+        (when (and buffer (eq window (window buffer)))
+          (render-annotations mode))))
+    (define-setf-handler document-buffer url mode
+      (lambda (page)
+        (when (eq page (annotation-listed-page buffer))
+          (render-annotations mode))))
     (render-annotations mode)))
 
 (defmethod disable ((mode annotation-listing-mode) &key)
@@ -615,6 +690,26 @@ a group it has already built."
           :margin-top "37px")
         '(".annotation-group:first-of-type"
           :margin-top "0")
+        '("ul.notes > li.jump"
+          :cursor "pointer")
+        `("section.current"
+          :overflow "hidden"
+          :border-radius "7px"
+          :background-color ,(panel-bar-background theme:theme)
+          :backdrop-filter "saturate(180%) blur(20px)"
+          :-webkit-backdrop-filter "saturate(180%) blur(20px)")
+        '("section.current > a.source, section.current > .source"
+          :margin "0"
+          :background-color "transparent")
+        '("section.current ul.notes > li"
+          :background-color "transparent"
+          :border-radius "0")
+        '("section.current ul.notes > li:hover"
+          :background-color "transparent")
+        '("section.current .heading"
+          :font-weight "600")
+        '("section.current ul.notes > li::after"
+          :background-color "transparent")
         `("p.empty"
           :margin "0"
           :font-size "17px"
@@ -747,3 +842,8 @@ a group it has already built."
     (buffer "*Annotations*" 'annotation-listing-mode)
   "Show all annotations."
   (annotation-page buffer))
+
+(define-buffer-panel annotation-panel (:title "Annotations")
+  "Panel that lists annotations."
+  (enable-modes* 'annotate-mode panel)
+  (ffi-buffer-load panel (quri:uri (nyxt-url 'show-annotations))))
