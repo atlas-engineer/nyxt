@@ -154,7 +154,8 @@
                  (:file "about")
                  (:file "tutorial")))
                (:file "configuration-commands" :depends-on ("Help"))
-               (:file "start" :depends-on ("configuration-commands"))
+               (:file "mcp" :depends-on ("Core"))
+               (:file "start" :depends-on ("configuration-commands" "mcp"))
                (:file "manual" :depends-on ("configuration-commands"))
                (:module "Modes"
                 :pathname "mode"
@@ -202,6 +203,7 @@
                (:file "history")
                (:file "buffer")
                (:file "command")
+               (:file "mcp")
                (:file "search-engine")
                (:file "utilities")
                (:file "version")

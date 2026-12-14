@@ -95,6 +95,15 @@ Without --quit or --remote, the loading is done after parsing the config file
        :short #\q
        :long "quit"
        :description "Quit after --load or --eval.")
+      (:name :mcp
+       :long "mcp"
+       :description "Start an MCP server on 127.0.0.1 when Nyxt starts.
+The URL is printed and written to SOCKET.mcp, next to --socket.")
+      (:name :mcp-port
+       :long "mcp-port"
+       :arg-parser (lambda (port) (parse-integer port))
+       :description "Port for the MCP server. 0 chooses a free port.
+Implies --mcp.")
       (:name :remote
        :short #\r
        :long "remote"
@@ -118,6 +127,7 @@ The remote instance must be listening on a socket which you can specify with
       (setf (slot-value *browser* 'ready-p) nil)
       (setf (slot-value *browser* 'exit-code) code)
       (mapcar #'ffi-window-delete (window-list))
+      (stop-mcp-server)
       (when (socket-thread *browser*)
         (destroy-thread* (socket-thread *browser*))
         ;; Warning: Don't attempt to remove socket-path if socket-thread was not
@@ -563,6 +573,8 @@ Finally, run the browser, load URL-STRINGS if any, then run
                        (unless
                            (nfiles:nil-pathname-p (files:expand *socket-file*))
                          (listen-or-query-socket urls))))
+                (when (or (getf *options* :mcp) (getf *options* :mcp-port))
+                  (start-mcp-server (or (getf *options* :mcp-port) 0)))
                 ;; This must be done in a separate thread because the calling
                 ;; thread may have set `*package*' as an initial-binding (see
                 ;; `bt:make-thread'), as is the case with the SLY mrepl thread.
