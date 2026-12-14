@@ -28,6 +28,10 @@
   (:documentation "Buffer fixed to the left or right of the page.
 A window shows any number of them. Each is as tall as the page and shows one thing."))
 
+(defmethod retain-lisp-callbacks-p ((buffer panel-buffer))
+  "A panel registers its callbacks again before this load returns."
+  t)
+
 (defmethod include-in-buffer-list-p ((buffer panel-buffer))
   "A panel is not one of the window's tabs."
   nil)
@@ -407,15 +411,24 @@ hidden, because the panel header already names the page."
                                 (panel-content-css (theme *browser*)))
                    "")))
 
+(export-always 'panel-header-html)
+(defgeneric panel-header-html (panel)
+  (:method ((panel panel-buffer))
+    nil)
+  (:documentation "HTML drawn in place of PANEL's header title, or NIL for the title text.
+The header still names the panel from its title."))
+
 (-> panel-chrome-script (panel-buffer string string string theme:theme) string)
 (defun panel-chrome-script (panel widen-url narrow-url close-url theme)
   "Return JavaScript that installs PANEL's title and buttons."
-  (ps:ps
+  (let ((mark (panel-header-html panel)))
+    (ps:ps
     ((lambda ()
        (let ((widen-url (ps:lisp widen-url))
              (narrow-url (ps:lisp narrow-url))
              (close-url (ps:lisp close-url))
-             (heading (ps:lisp (or (title panel) ""))))
+             (heading (ps:lisp (or (title panel) "")))
+             (mark (ps:lisp (or mark ""))))
          (flet ((control (parent id label name url)
                   (let ((button (ps:chain document (create-element "button"))))
                     (setf (ps:@ button id) id
@@ -443,8 +456,16 @@ hidden, because the panel header already names the page."
                    (ps:@ style text-content) (ps:lisp (panel-chrome-css theme))
                    (ps:@ header id) "nyxt-panel-header"
                    (ps:@ label id) "nyxt-panel-title"
-                   (ps:@ label text-content) heading
                    (ps:@ actions id) "nyxt-panel-actions")
+             (if mark
+                 (progn
+                   (setf (ps:@ label |innerHTML|) mark
+                         (ps:@ label style flex) "none"
+                         (ps:@ label style display) "flex"
+                         (ps:@ label style |alignItems|) "center")
+                   (ps:chain label (set-attribute "aria-label" heading))
+                   (ps:chain label (set-attribute "title" heading)))
+                 (setf (ps:@ label text-content) heading))
              (control actions "nyxt-panel-widen-button" "+" "Widen panel" widen-url)
              (control actions "nyxt-panel-narrow-button" "−" "Narrow panel" narrow-url)
              (control actions "nyxt-panel-close-button" "×" "Close panel" close-url)
@@ -462,7 +483,7 @@ hidden, because the panel header already names the page."
                      (ps:loop while (ps:@ root first-child)
                         do (ps:chain content (append-child (ps:@ root first-child))))
                      (ps:chain root (append-child content)))
-                   (ps:chain root (insert-before chrome content))))))))))))
+                   (ps:chain root (insert-before chrome content)))))))))))))
 
 (export-always '*push-occluded-page-elements-p*)
 (defvar *push-occluded-page-elements-p* t

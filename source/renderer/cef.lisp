@@ -52,14 +52,17 @@
   "{standard:true,secure:true,corsEnabled:true,supportFetchAPI:true}"
   "Privilege string for a custom scheme with no `*scheme-privileges*' entry.
 The scheme is standard, so CEF parses its URLs. It is also secure, CORS-enabled,
-and fetch-enabled. `lisp' pages need CORS and fetch.")
+and fetch-enabled.")
 
 (defvar *scheme-privileges*
   (sera:dict "nyxt-source" "{}")
   "CEF privilege string for a custom scheme name.
 A name that is absent uses `*default-scheme-privileges*'.
 `nyxt-source' has no privileges. A standard parser rewrites
-`nyxt-source:https://example.com/' and the page URL is lost.")
+`nyxt-source:https://example.com/' and the page URL is lost.
+`lisp' keeps those default privileges and does not bypass
+Content-Security-Policy. Scrolling is reported by the renderer input
+listener, which is not a page network request.")
 
 (define-class cef-scheme (cef:protocol)
   ()
@@ -656,6 +659,15 @@ Return ELSE when that buffer has no web view."
          (progn ,@body)
          ,else))))
 
+(defun notify-page-listener (buffer package name)
+  "Call PACKAGE's NAME on BUFFER when that function is loaded.
+The scroll listener lives in the renderer. The minimap and the outline
+register the functions that follow a page."
+  (let ((symbol (and (find-package package)
+                     (find-symbol (symbol-name name) package))))
+    (when (and symbol (fboundp symbol))
+      (funcall symbol buffer))))
+
 (defmethod initialize-listeners ((buffer cef-buffer))
   (cef:add-listener buffer :focus
                     (lambda (buffer event)
@@ -670,6 +682,15 @@ Return ELSE when that buffer has no web view."
   (cef:add-listener buffer :scroll
                     (lambda (buffer event)
                       (on-signal-scroll-event buffer event)))
+  (cef:add-listener buffer :page-scroll
+                    (lambda (buffer event)
+                      (declare (ignore event))
+                      (notify-page-listener buffer :nyxt/mode/minimap '#:note-page-scroll)
+                      (notify-page-listener buffer :nyxt/mode/document '#:note-page-scroll)))
+  (cef:add-listener buffer :page-settled
+                    (lambda (buffer event)
+                      (declare (ignore event))
+                      (notify-page-listener buffer :nyxt/mode/minimap '#:note-page-settled)))
   (when (web-buffer-p buffer)
     (cef:add-listener buffer :hover
                       (lambda (buffer data)

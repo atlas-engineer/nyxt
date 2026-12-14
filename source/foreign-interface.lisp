@@ -270,7 +270,8 @@ Return the bytes, or NIL when the renderer has no snapshot."
     t)
 (defun update-document-snapshot (buffer &key (max-width 480) (max-height 4096) (quality 80))
   "Store a lossy WebP of BUFFER's whole document in `document-snapshot'.
-The image is scaled to fit MAX-WIDTH and MAX-HEIGHT. Return the bytes, or NIL."
+The image is scaled to fit MAX-WIDTH and MAX-HEIGHT. The document is painted
+offscreen, so the live view stays as it is. Return the bytes, or NIL."
   (when (and (web-buffer-p buffer) (not (dead-buffer-p buffer)))
     (let ((bytes (ffi-buffer-capture-snapshot buffer
                                                :beyond-viewport-p t
@@ -280,15 +281,23 @@ The image is scaled to fit MAX-WIDTH and MAX-HEIGHT. Return the bytes, or NIL."
       (when (and (vectorp bytes) (plusp (length bytes)))
         (setf (document-snapshot buffer) bytes)))))
 
+(defmethod on-signal-load-started :after ((buffer web-buffer) url)
+  "Drop the previous whole-document picture so the next capture is this page."
+  (declare (ignore url))
+  (setf (document-snapshot buffer) nil))
+
 (defmethod on-signal-load-finished :after ((buffer web-buffer) url title)
-  "Capture the visible page and the whole document once the load has settled."
+  "Copy the composited frame once the load has settled.
+The copy does not resize the view. A whole-document picture is painted when a
+minimap asks for one."
   (declare (ignore title))
-  (unless (or (null url) (equal (quri:uri-scheme url) "about"))
+  (unless (or (null url)
+              (panel-buffer-p buffer)
+              (equal (quri:uri-scheme url) "about"))
     (run-thread "buffer-snapshots"
       (sleep 0.25)
       (unless (dead-buffer-p buffer)
-        (update-visible-snapshot buffer)
-        (update-document-snapshot buffer)))))
+        (update-visible-snapshot buffer)))))
 
 (defmethod ffi-window-set-buffer :before ((window window) (buffer buffer) &key &allow-other-keys)
   "Keep a lossy WebP of the page the window is leaving."
@@ -701,9 +710,19 @@ Dispatches on buffers and modes."))
   (:documentation "Invoked when URL loading is approved in OBJECT.
 Dispatches on buffers and modes."))
 
+(defgeneric retain-lisp-callbacks-p (buffer)
+  (:documentation "Whether BUFFER keeps its lisp callbacks when a load finishes.
+Ordinary pages drop them. Auxiliary buffers and panels keep them. A panel
+registers its callbacks again in the same call, and clearing them first drops
+a fetch that is already on the way.")
+  (:method ((buffer buffer))
+    nil)
+  (:method ((buffer auxiliary-buffer))
+    t))
+
 (define-ffi-generic on-signal-load-finished (object url title)
   (:method ((buffer buffer) url title)
-    (unless (or (auxiliary-buffer-p buffer)
+    (unless (or (retain-lisp-callbacks-p buffer)
                 (string= (quri:uri-scheme url) "about"))
       (sera:synchronized ((lisp-url-callbacks buffer))
         (clrhash (lisp-url-callbacks buffer))))

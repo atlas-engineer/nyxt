@@ -538,6 +538,7 @@ IPv4 rewrite of a numeric host."
         (let ((host (quri:uri-host url)))
           (or (dotted-ipv4-integer host) host)))))
 
+(export-always 'lisp-url)
 (-> lisp-url (&rest t &key (:id string)
               (:buffer t)
               (:callback (or function symbol))

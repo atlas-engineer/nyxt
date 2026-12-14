@@ -813,7 +813,7 @@ when the window leaves this buffer.")
     nil
     :type (or null vector)
     :documentation "Lossy WebP of the whole document, scaled to fit.
-NIL until a capture succeeds. Refreshed when the page finishes loading."))
+NIL until a capture succeeds. Cleared when a load starts."))
   (:export-class-name-p t)
   (:export-accessor-names-p t)
   (:export-predicate-name-p t)
