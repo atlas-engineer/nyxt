@@ -1191,8 +1191,26 @@ A prompt under another one has no field of its own, so this is its stored input.
   (string= (if (stringp existing) existing "")
            (if (stringp updated) updated "")))
 
+(defvar *prompt-destroy-locks* (tg:make-weak-hash-table :test 'eq :weakness :key)
+  "One lock per prompt buffer, dropped when the prompt is collected.
+`prompter:destroy' is called by the return action and by the waiter. The
+interrupt queue holds one value, so the second push waits forever.")
+
+(defun prompt-destroy-lock (prompt-buffer)
+  "Return the lock that lets PROMPT-BUFFER be destroyed only once."
+  (alexandria:ensure-gethash prompt-buffer *prompt-destroy-locks*
+                             (bt:make-lock "prompt-buffer destroy")))
+
 (defmethod prompter:destroy :before ((prompt-buffer prompt-buffer))
   (setf (input-finished-p prompt-buffer) t))
+
+(defmethod prompter:destroy :around ((prompt-buffer prompt-buffer))
+  "Destroy PROMPT-BUFFER once.
+A second call returns. The interrupt queue holds one value, and another push
+waits forever, so the waiter never reaches `hide-prompt-buffer'."
+  (bt:with-lock-held ((prompt-destroy-lock prompt-buffer))
+    (unless (input-finished-p prompt-buffer)
+      (call-next-method))))
 
 (-> watch-prompt-input (prompt-buffer) boolean)
 (defun watch-prompt-input (prompt-buffer)
