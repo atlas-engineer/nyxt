@@ -102,7 +102,10 @@ text keeps its line breaks without a card."
                              :font-size "17px"
                              :line-height "24px"
                              :margin "0"
-                             :padding "24px")))))
+                             :padding "24px"
+                             :padding-left "12px"
+                             :padding-top "2px"
+                             :padding-bottom "128px")))))
     (values
      (spinneret:with-html-string
        (:doctype)

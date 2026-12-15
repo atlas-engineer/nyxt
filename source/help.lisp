@@ -143,18 +143,13 @@ Each radio shows the theme name and a square for every color from
   "Display an interface to tweak frequently sought-after user options.
 The changes are saved to `*auto-config-file*', and persist from one Nyxt session
 to the next."
-  ;; SECTION stays so a link from the old tabbed page still opens.
   (declare (ignorable section))
-  ;; Title and lead are one group, 17px apart. Section titles are 24px, a
-  ;; step above the 17px setting names. 55px above a later title opens the
-  ;; group; 7px under the title keeps it with its settings. The first title
-  ;; sits 17px under the lead. A row is 55px: a name over an 11px detail,
-  ;; control on the right.
   (let ((homepage (default-new-buffer-url *browser*)))
     (spinneret:with-html-string
       (:nstyle
         `(body
-          :padding "10px 10px 122px"
+          :padding-left "12px"
+          :padding-top "2px"
           :color-scheme ,(if (theme:dark-p theme:theme) "dark" "light"))
         '("h1"
           :margin-bottom "17px")
@@ -570,7 +565,7 @@ The value is saved to clipboard."
         `(body
           :min-height "100vh"
           :padding "10px"
-          :padding-bottom "112px"
+          :padding-bottom "128px"
           :background-color ,(if (theme:dark-p theme:theme)
                                  theme:background-color
                                  theme:background-color+))

@@ -119,7 +119,10 @@ inherited from the superclasses.")
         :font-size "17px"
         :line-height "24px"
         :margin "0"
-        :padding "24px")
+        :padding "24px"
+        :padding-left "12px"
+        :padding-top "2px"
+        :padding-bottom "128px")
       '("body:has(> .mode-menu)"
         :padding-top "0")
       '(ul
