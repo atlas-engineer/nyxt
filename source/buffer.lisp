@@ -872,20 +872,23 @@ Return the created buffer."
   (ps-eval :buffer buffer
     (defvar nyxt-identifier-counter 0)
     (defun add-nyxt-identifiers (node)
-      (unless (ps:chain node (has-attribute "nyxt-identifier"))
-        (ps:chain node (set-attribute "nyxt-identifier"
-                                      (ps:stringify nyxt-identifier-counter))))
-      (incf nyxt-identifier-counter)
-      (dolist
-          (child
-           (if (ps:chain node shadow-root)
-               (ps:chain *array
-                         (from (ps:@ node shadow-root children))
-                         (concat (ps:chain *array (from (ps:@ node children)))))
-                   (ps:chain node children)))
-        (add-nyxt-identifiers child))
-      (when (ps:@ node shadow-root)
-        (ps:chain node (set-attribute "nyxt-shadow-root" "")))
+      (when (and node (ps:@ node has-attribute))
+        (unless (ps:chain node (has-attribute "nyxt-identifier"))
+          (ps:chain node (set-attribute "nyxt-identifier"
+                                        (ps:stringify nyxt-identifier-counter))))
+        (incf nyxt-identifier-counter)
+        (let ((children (if (and (ps:@ node shadow-root)
+                                 (ps:@ node shadow-root children))
+                            (ps:chain *array
+                                      (from (ps:@ node shadow-root children))
+                                      (concat (ps:chain *array
+                                                        (from (ps:@ node children)))))
+                            (ps:@ node children))))
+          (when children
+            (dolist (child children)
+              (add-nyxt-identifiers child))))
+        (when (ps:@ node shadow-root)
+          (ps:chain node (set-attribute "nyxt-shadow-root" ""))))
       nyxt-identifier-counter)
     (when (ps:@ document body)
       (setf nyxt-identifier-counter
@@ -923,26 +926,31 @@ In case the page changed more than `document-model-delta-threshold', runs
           ()
           (defvar dom-counter 0)
           (defun count-dom-elements (node)
-            (incf dom-counter)
-            (dolist (child (ps:chain node children))
-              (count-dom-elements child))
+            (when node
+              (incf dom-counter)
+              (when (ps:chain node children)
+                (dolist (child (ps:chain node children))
+                  (count-dom-elements child))))
             dom-counter)
-          (setf dom-counter 0)
-          (count-dom-elements (nyxt/ps:qs document "html"))))
+          (let ((root (nyxt/ps:qs document "html")))
+            (when root
+              (setf dom-counter 0)
+              (count-dom-elements root)))))
         (if (dead-buffer-p buffer)
             (slot-value buffer 'document-model)
             (let ((value (slot-value buffer 'document-model))
                   (element-count (%count-dom-elements)))
-              (if (and value
-                       element-count
-                       ;; Check the difference in element count.
-                       (< (abs (- (length (clss:select "*" value))
-                                  (truncate element-count)))
-                          (document-model-delta-threshold buffer)))
-                  value
-                  (progn
-                    (update-document-model :buffer buffer)
-                    (slot-value buffer 'document-model))))))))
+              (cond
+                ((not (numberp element-count))
+                 value)
+                ((and value
+                      (< (abs (- (length (clss:select "*" value))
+                                 (truncate element-count)))
+                         (document-model-delta-threshold buffer)))
+                 value)
+                (t
+                 (update-document-model :buffer buffer)
+                 (slot-value buffer 'document-model))))))))
 
 (defmethod keywords ((buffer buffer))
   nil)

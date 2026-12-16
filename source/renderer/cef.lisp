@@ -885,13 +885,20 @@ The inset shifts the document down and is not a CSS environment variable."
                         (prompt-buffer-view (window buffer)))))
     (ffi-buffer-set-safe-area-insets view :top top :left left :bottom bottom :right right)))
 
+(-> javascript-with-parenscript-register (string) string)
+(defun javascript-with-parenscript-register (javascript)
+  "Declare the register Parenscript assigns when a call returns one value.
+A strict-mode evaluation throws if that assignment is the first use of the name."
+  (uiop:strcat "var __PS_MV_REG;" javascript))
+
 (defmethod ffi-buffer-evaluate-javascript ((buffer cef-buffer) javascript
                                            &optional world-name)
   (declare (ignore world-name))
   (with-web-contents (contents buffer
                       :else (warn "CEF buffer ~a has no web view; skipping JavaScript."
                                   buffer))
-    (cef:execute-javascript-synchronous contents javascript)))
+    (cef:execute-javascript-synchronous
+     contents (javascript-with-parenscript-register javascript))))
 
 (defmethod ffi-buffer-evaluate-javascript-async ((buffer cef-buffer) javascript
                                                  &optional world-name)
@@ -899,7 +906,8 @@ The inset shifts the document down and is not a CSS environment variable."
   (with-web-contents (contents buffer
                       :else (warn "CEF buffer ~a has no web view; skipping JavaScript."
                                   buffer))
-    (cef:execute-javascript contents javascript)))
+    (cef:execute-javascript
+     contents (javascript-with-parenscript-register javascript))))
 
 (defmethod ffi-buffer-capture-snapshot ((buffer cef-buffer)
                                         &key beyond-viewport-p
