@@ -917,9 +917,12 @@ Return the created buffer."
 (defmethod document-model ((buffer document-buffer) &key use-cached-p)
   "A wraparound accessor to BUFFER's `document-model'.
 
-In case the page changed more than `document-model-delta-threshold', runs
-`update-document-model'."
-  (if use-cached-p
+When the page has changed by more than `document-model-delta-threshold'
+elements, runs `update-document-model'."
+  (if (or use-cached-p
+          (dead-buffer-p buffer)
+          (and (slot-exists-p buffer 'status)
+               (not (eq (status buffer) :finished))))
       (slot-value buffer 'document-model)
       (ps-labels :buffer buffer
         ((%count-dom-elements
