@@ -1193,17 +1193,6 @@ buffer currently chosen as suggestion."))
                              (sera:filter (match-domain domain)
                                           (sort-by-time (buffer-list)))))))
 
-(define-command toggle-prompt-buffer-focus (buffer)
-  "Toggle the focus between the window's buffer and the current prompt buffer."
-  (when-let* ((window (window buffer))
-              (prompt-buffer (first (active-prompt-buffers window))))
-    (if (prompt-buffer-focused-p prompt-buffer)
-        (prog1 (ffi-focus-buffer (buffer window))
-          (indicate-prompt-buffer-focus prompt-buffer nil))
-        (prog1 (ffi-focus-buffer prompt-buffer)
-          (indicate-prompt-buffer-focus prompt-buffer t)))))
-
-
 (flet ((delete-all (buffers &optional predicate)
          (mapcar #'ffi-buffer-delete
                  (sera:filter (or predicate #'identity) buffers))))

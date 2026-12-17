@@ -1137,13 +1137,6 @@ A source view already built is kept when what it shows has not changed."
                    (ps:chain document document-element class-list
                              (remove "prompt-unfocused")))))))))
 
-(-> prompt-buffer-focused-p (prompt-buffer) boolean)
-(defun prompt-buffer-focused-p (prompt-buffer)
-  "Return non-nil when PROMPT-BUFFER's document has keyboard focus."
-  (when (prompt-current-p prompt-buffer)
-    (ps-eval :buffer prompt-buffer
-      (ps:chain document (has-focus)))))
-
 (export-always 'indicate-prompt-buffer-focus)
 (-> indicate-prompt-buffer-focus (prompt-buffer boolean) t)
 (defun indicate-prompt-buffer-focus (prompt-buffer focused-p)

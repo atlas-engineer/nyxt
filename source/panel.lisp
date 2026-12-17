@@ -187,7 +187,6 @@ navigation bindings of `base-mode'."
        "+" 'widen-panel
        "hyphen" 'narrow-panel
        "C-r" 'reload-current-buffer
-       "M-o" 'toggle-prompt-buffer-focus
        "shift-left" 'focus-buffer-left
        "shift-right" 'focus-buffer-right
        "shift-up" 'focus-buffer-up
@@ -208,7 +207,6 @@ navigation bindings of `base-mode'."
        "S-w" 'delete-panel-buffer)
       keyscheme:emacs
       (list
-       "C-x o" 'toggle-prompt-buffer-focus
        "C-x C-k" 'delete-panel-buffer
        "C-h b" 'describe-bindings
        "M-x" 'execute-command)

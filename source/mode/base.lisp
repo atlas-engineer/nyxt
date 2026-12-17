@@ -19,7 +19,6 @@ This mode is a good candidate to be passed to `make-buffer'."
        "C-tab" 'switch-buffer-next
        "C-T" 'reopen-buffer
        "C-t" 'make-buffer-focus
-       "M-o" 'toggle-prompt-buffer-focus
        "shift-left" 'focus-buffer-left
        "shift-right" 'focus-buffer-right
        "shift-up" 'focus-buffer-up
@@ -101,7 +100,6 @@ This mode is a good candidate to be passed to `make-buffer'."
        "C-x C-right" 'switch-buffer-next
        "M-p" 'switch-buffer-previous
        "M-n" 'switch-buffer-next
-       "C-x o" 'toggle-prompt-buffer-focus
        "C-x b" 'switch-buffer
        "C-x k" 'delete-buffer
        "C-x C-k" 'delete-current-buffer

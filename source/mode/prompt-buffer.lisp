@@ -41,7 +41,6 @@ listed and chosen from with the command `set-action-on-return' (bound to
        "shift-down" 'next-source
        "shift-left" 'first-suggestion-within-source
        "shift-right" 'last-suggestion-within-source
-       "M-o" 'toggle-prompt-buffer-focus
        "escape" 'quit-prompt-buffer
        "M-a" 'mark-all
        "M-u" 'unmark-all
@@ -94,7 +93,6 @@ listed and chosen from with the command `set-action-on-return' (bound to
        "M-," 'first-suggestion-within-source
        "M->" 'last-suggestion
        "M-." 'last-suggestion-within-source
-       "C-x o" 'toggle-prompt-buffer-focus
        "M-v" 'previous-page
        "C-v" 'next-page
        "M-p" 'previous-source
