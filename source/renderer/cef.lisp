@@ -238,17 +238,23 @@ Helper bundles are named after the nyxt executable."
                                 (alex:clamp (float (second channels) 1.0) 0.0 1.0)
                                 (alex:clamp (float (third channels) 1.0) 0.0 1.0)))))))))
 
+(defvar *css-color-cache* (make-hash-table :test #'equal)
+  "Memoized `css-color-argb' results, keyed by the CSS color string.
+The same handful of theme colors is parsed for every view created.")
+
 (-> css-color-argb (string) (unsigned-byte 32))
 (defun css-color-argb (color)
   "Return COLOR as an opaque ARGB integer, or 0 when COLOR cannot be read."
-  (let ((rgb (or (ignore-errors (cl-colors-ng:as-rgb color))
-                 (parse-srgb-color color))))
-    (if rgb
-        (logior #xff000000
-                (ash (round (* 255 (cl-colors-ng:rgb-red rgb))) 16)
-                (ash (round (* 255 (cl-colors-ng:rgb-green rgb))) 8)
-                (round (* 255 (cl-colors-ng:rgb-blue rgb))))
-        0)))
+  (or (gethash color *css-color-cache*)
+      (setf (gethash color *css-color-cache*)
+            (let ((rgb (or (ignore-errors (cl-colors-ng:as-rgb color))
+                           (parse-srgb-color color))))
+              (if rgb
+                  (logior #xff000000
+                          (ash (round (* 255 (cl-colors-ng:rgb-red rgb))) 16)
+                          (ash (round (* 255 (cl-colors-ng:rgb-green rgb))) 8)
+                          (round (* 255 (cl-colors-ng:rgb-blue rgb))))
+                  0)))))
 
 (-> css-color-argb-alpha (string real) (unsigned-byte 32))
 (defun css-color-argb-alpha (color alpha)
