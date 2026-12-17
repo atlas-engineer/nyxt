@@ -484,6 +484,16 @@ or in the path under `page'."
                                  path)))
           (format nil "~a:~a" scheme path-display)))))
 
+(defun tab-label (buffer)
+  "Return the label shown for BUFFER in the status tab strip."
+  (let* ((url (url buffer))
+         (tab-display-text (if (internal-url-p url)
+                               (format-internal-tab-display-text url)
+                               (quri:uri-domain url))))
+    (if (uiop:emptyp (title buffer))
+        tab-display-text
+        (title buffer))))
+
 (defmethod format-status-tabs ((status status-buffer))
   "Render the open buffers to HTML string suitable for STATUS."
   (let* ((buffers (reverse (buffer-list)))
@@ -492,15 +502,9 @@ or in the path under `page'."
       (loop for buffer in buffers
             collect
             (let* ((buffer-id (id buffer))
-                   (url (url buffer))
-                   (domain (quri:uri-domain url))
-                   (tab-display-text (if (internal-url-p url)
-                                         (format-internal-tab-display-text url)
-                                         domain))
-                   (tab-label (if (uiop:emptyp (title buffer))
-                                  tab-display-text
-                                  (title buffer))))
+                   (tab-label (tab-label buffer)))
               (:span
+               :id (format nil "tab-~d" buffer-id)
                :class (if (eq shown-buffer buffer)
                           "selected-tab tab"
                           "tab")
@@ -541,6 +545,19 @@ or in the path under `page'."
       (setf (ps:@ (nyxt/ps:qs document "#tabs") |innerHTML|)
             (ps:lisp
              (spinneret:with-html-string (format-status-tabs status)))))))
+
+(defmethod update-status-tab ((status status-buffer) (buffer buffer))
+  "Update only BUFFER's tab in STATUS.
+A title change used to redraw every tab; touching one label is O(1)."
+  (when (show-tabs-p status)
+    (ps-eval :async t :buffer status
+      (let ((tab (nyxt/ps:qs document (ps:lisp (format nil "#tab-~d" (id buffer))))))
+        (when tab
+          (let ((label (nyxt/ps:qs tab ".tab-label"))
+                (text (ps:lisp (tab-label buffer))))
+            (when label
+              (setf (ps:@ label text-content) text))
+            (setf (ps:@ tab title) text)))))))
 
 (defmethod update-status-url ((status status-buffer))
   "Update ONLY the URL to avoid redrawing the whole status buffer."
@@ -651,8 +668,7 @@ See `define-setf-handler'."
       (lambda (_) (declare (ignore _))
         (print-status status-buffer)))
     (define-setf-handler document-buffer title status-buffer
-      (lambda (_) (declare (ignore _))
-        (update-status-tabs status-buffer)))
+      (lambda (buffer) (update-status-tab status-buffer buffer)))
     (define-setf-handler window buffer status-buffer
       (lambda (_) (declare (ignore _))
         (update-status-url status-buffer)

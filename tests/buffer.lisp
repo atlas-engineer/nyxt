@@ -19,6 +19,18 @@
     (assert-true (nyxt::dead-buffer-p first-buffer))
     (assert-false (nyxt::dead-buffer-p second-buffer))))
 
+(define-test tab-label-prefers-title ()
+  "The status tab label is the title, or the domain/display text when empty."
+  (let* ((*browser* (make-instance 'browser))
+         (buffer (make-instance 'buffer
+                                :url (quri:uri "https://example.org/page"))))
+    (assert-string= "example.org" (nyxt::tab-label buffer))
+    (setf (title buffer) "My Page")
+    (assert-string= "My Page" (nyxt::tab-label buffer))
+    (setf (title buffer) "")
+    (setf (url buffer) (quri:uri "nyxt:new"))
+    (assert-true (stringp (nyxt::tab-label buffer)))))
+
 (define-test keywords-are-computed-lazily ()
   "Keyword extraction runs on first access and is cached."
   (let* ((*browser* (make-instance 'browser))
