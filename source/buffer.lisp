@@ -933,18 +933,13 @@ elements, runs `update-document-model'."
       (ps-labels :buffer buffer
         ((%count-dom-elements
           ()
-          (defvar dom-counter 0)
-          (defun count-dom-elements (node)
-            (when node
-              (incf dom-counter)
-              (when (ps:chain node children)
-                (dolist (child (ps:chain node children))
-                  (count-dom-elements child))))
-            dom-counter)
-          (let ((root (nyxt/ps:qs document "html")))
-            (when root
-              (setf dom-counter 0)
-              (count-dom-elements root)))))
+          ;; Native count instead of a recursive JavaScript walk:
+          ;; getElementsByTagName("*") covers html and every descendant,
+          ;; like the old traversal, in browser-native time.
+          (when (nyxt/ps:qs document "html")
+            (ps:@ (ps:chain document
+                            (get-elements-by-tag-name "*"))
+                  length))))
         (if (dead-buffer-p buffer)
             (slot-value buffer 'document-model)
             (let ((value (slot-value buffer 'document-model))

@@ -435,9 +435,11 @@ Setf-able."))
         ()
         (ps:chain document document-element |innerHTML| length)))
       (let ((slice-size 10000))
-        (reduce #'str:concat
-                (loop for i from 0 to (truncate (get-html-length)) by slice-size
-                      collect (get-html i (+ i slice-size)))))))
+        ;; Linear concatenation: `reduce #'str:concat' over the slices is
+        ;; quadratic in the document size.
+        (with-output-to-string (output)
+          (loop for i from 0 to (truncate (get-html-length)) by slice-size
+                do (write-string (get-html i (+ i slice-size)) output))))))
   (:documentation "Return the BUFFER raw HTML as a string."))
 
 (define-ffi-generic ffi-within-renderer-thread (thunk)
