@@ -807,8 +807,7 @@ Example:
     nil
     :type (or null vector)
     :documentation "Lossy WebP of the page currently on screen.
-NIL until a capture succeeds. Refreshed when the page finishes loading and
-when the window leaves this buffer.")
+NIL until a capture succeeds. Refreshed when the page finishes loading.")
    (document-snapshot
     nil
     :type (or null vector)

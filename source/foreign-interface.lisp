@@ -299,15 +299,6 @@ minimap asks for one."
       (unless (dead-buffer-p buffer)
         (update-visible-snapshot buffer)))))
 
-(defmethod ffi-window-set-buffer :before ((window window) (buffer buffer) &key &allow-other-keys)
-  "Keep a lossy WebP of the page the window is leaving."
-  (let ((previous (buffer window)))
-    (when (and (web-buffer-p previous)
-               (not (eq previous buffer))
-               (not (dead-buffer-p previous)))
-      (run-thread "visible-snapshot"
-        (update-visible-snapshot previous)))))
-
 (define-ffi-generic ffi-buffer-post-bytes (buffer name octets &key start end)
   (:method ((buffer t) name octets &key start end)
     (declare (ignore name octets start end))
