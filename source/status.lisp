@@ -591,7 +591,10 @@ The tab list is omitted when `show-tabs-p' is nil."
                   (format-status-modes status))))))
 
 (defmethod show-selected-tab ((status status-buffer))
-  "Scroll the selected tab into view."
+  "Scroll the selected tab into view and let the wheel scroll the tab bar.
+The wheel listener is installed once per rendered status document; the
+tabs container is looked up when a wheel event fires, so tab redraws
+that replace its children do not detach it (issue #3556)."
   (ps-eval :async t :buffer status
     (let ((selected-tab
             (ps:aref
@@ -600,7 +603,26 @@ The tab list is omitted when `show-tabs-p' is nil."
       (if selected-tab
           (ps:chain selected-tab
                     (scroll-into-view (ps:create inline "center"
-                                                 behavior "smooth")))))))
+                                                 behavior "smooth")))))
+    (unless (ps:@ window nyxt-tabs-wheel-listener-p)
+      (setf (ps:@ window nyxt-tabs-wheel-listener-p) t)
+      (ps:chain document
+                (add-event-listener
+                 "wheel"
+                 (lambda (event)
+                   (let ((tabs (nyxt/ps:qs document "#tabs")))
+                     (when (and tabs
+                                (or (ps:chain tabs (contains (ps:@ event target)))
+                                    (= (ps:@ event target) tabs)))
+                       (ps:chain event (prevent-default))
+                       (let* ((dy (ps:@ event delta-y))
+                              (dx (ps:@ event delta-x))
+                              (delta (cond ((> dy 0) dy)
+                                           ((< dy 0) dy)
+                                           (t dx))))
+                         (setf (ps:@ tabs scroll-left)
+                               (+ (ps:@ tabs scroll-left) delta))))))
+                 (ps:create :passive false))))))
 
 (defmethod print-status ((status-buffer status-buffer))
   (sera:synchronized ((lisp-url-callbacks status-buffer))
