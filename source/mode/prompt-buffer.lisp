@@ -453,16 +453,13 @@ Only available if `prompter:enable-marks-p' is non-nil."
 (define-command-prompt move-start-of-input (prompt-buffer)
   "Move to the beginning of PROMPT-BUFFER input."
   (ps-eval :async t :buffer prompt-buffer
-    (let ((input (nyxt/ps:qs document "#input")))
-      (setf (ps:@ input selection-start) 0
-            (ps:@ input selection-end) 0))))
+    (nyxt/ps:set-caret (nyxt/ps:qs document "#input") 0)))
 
 (define-command-prompt move-end-of-input (prompt-buffer)
   "Move to the end of PROMPT-BUFFER input."
   (ps-eval :async t :buffer prompt-buffer
     (let ((input (nyxt/ps:qs document "#input")))
-      (setf (ps:@ input selection-start) (ps:@ input value length)
-            (ps:@ input selection-end) (ps:@ input value length)))))
+      (nyxt/ps:set-caret input (ps:@ input value length)))))
 
 (define-command-prompt select-input-text (prompt-buffer)
   "Select the prompt buffer's input text."

@@ -30,10 +30,9 @@ function."))
   (ps:chain (nyxt/ps:active-element document) selection-start))
 
 (define-parenscript set-active-input-area-cursor (buffer selection-start selection-end)
-  (ps:chain (nyxt/ps:active-element document)
-            (set-selection-range
-             (ps:lisp selection-start)
-             (ps:lisp selection-end))))
+  (nyxt/ps:set-caret (nyxt/ps:active-element document)
+                     (ps:lisp selection-start)
+                     (ps:lisp selection-end)))
 
 (export-always 'with-text-buffer)
 (defmacro with-text-buffer ((buffer-name cursor-name
@@ -162,14 +161,33 @@ Run the BODY in the environment with these bound."
                                     (cluffer:cursor-position cursor))
       (sync-prompt-input-area buffer))))
 
+(define-input-edit-command move-beginning-of-input (buffer)
+  "Move cursor to the beginning of the input."
+  (set-active-input-area-cursor buffer 0 0))
+
+(define-input-edit-command move-end-of-input (buffer)
+  "Move cursor to the end of the input."
+  (ps-eval :buffer buffer
+    (let ((input (nyxt/ps:active-element document)))
+      (when (nyxt/ps:element-editable-p input)
+        (nyxt/ps:set-caret input (if (ps:@ input is-content-editable)
+                                     (ps:@ input child-nodes length)
+                                     (ps:@ input value length)))))))
+
 (define-mode input-edit-mode ()
   "Mode for editing input areas in HTML.
 Overrides many of the bindings in other modes, so you will have to
 disable/enable it as necessary."
   ((keyscheme-map
     (define-keyscheme-map "input-edit-mode" ()
+      keyscheme:default
+      (list
+       "home" 'move-beginning-of-input
+       "end" 'move-end-of-input)
       keyscheme:emacs
       (list
+       "C-a" 'move-beginning-of-input
+       "C-e" 'move-end-of-input
        "C-b" 'cursor-backwards
        "C-f" 'cursor-forwards
        "C-d" 'delete-forwards
