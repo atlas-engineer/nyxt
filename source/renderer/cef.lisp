@@ -287,6 +287,17 @@ This is the expanded `download-directory'."
       (setf path (xdg-download-dir)))
     (ensure-directories-exist (uiop:ensure-directory-pathname path))))
 
+(defun cef-mailto-decider (url document-url resource-type)
+  "Forward `mailto:' navigations to the configured opener and block them.
+The CEF request decider has no buffer identity, so this is global
+\(issue #3590); GTK instead intercepts via `request-resource-hook'."
+  (declare (ignore document-url resource-type))
+  (when (and (stringp url) (str:starts-with-p "mailto:" (string-downcase url)))
+    (if *open-program*
+        (uiop:launch-program (list *open-program* url))
+        (echo-warning "No program configured to open mailto: links."))
+    t))
+
 (defun cleanup-isolated-view-caches (interface)
   "Remove leftover isolated `view-*' profile directories under INTERFACE's cache."
   (let ((cache-dir (uiop:ensure-directory-pathname
@@ -351,6 +362,12 @@ This is the expanded `download-directory'."
     (when-let ((color (canvas-color browser)))
       (when (plusp color)
         (cef:set-default-background-color color)))
+    (setf cef::*request-decider* #'cef-mailto-decider)
+    (when (proxy-server browser)
+      (setf (cef:launch-options interface)
+            (append (cef:launch-options interface)
+                    (list (format nil "--proxy-server=~a"
+                                  (proxy-server browser))))))
     (if nyxt::*run-from-repl-p*
         (cef:launch-in-background interface)
         (cef:launch interface))
@@ -1096,6 +1113,17 @@ A strict-mode evaluation throws if that assignment is the first use of the name.
 (defmethod ffi-buffer-download ((buffer cef-buffer) url)
   (with-web-contents (contents buffer)
     (cef:download-url contents url)))
+
+(defmethod ffi-set-download-directory ((buffer cef-buffer) directory)
+  (let ((path (uiop:native-namestring (uiop:ensure-directory-pathname directory))))
+    (setf (cef:download-directory cef:*interface*) path)
+    ;; Runtime refresh of the engine-side directory. The cl-cef setter is
+    ;; not exported, hence the double colon; ignore failures on engines
+    ;; where it cannot take effect after initialization.
+    (ffi-within-renderer-thread
+     (lambda ()
+       (ignore-errors (cef::cl-cef-set-download-directory path)))))
+  (call-next-method))
 
 (defmethod ffi-buffer-add-user-style ((buffer cef-buffer) (style cef-user-style))
   (with-web-contents (contents buffer)

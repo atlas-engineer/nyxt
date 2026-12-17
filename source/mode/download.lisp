@@ -434,6 +434,23 @@ The list element keeps a row it has already built."
   "Download the page or file of BUFFER."
   (ffi-buffer-download buffer (render-url (url buffer))))
 
+(define-command-global set-download-directory (buffer)
+  "Set the download directory for BUFFER."
+  (when (context-buffer-p buffer)
+    (let ((directory (prompt1 :prompt "Download directory"
+                              :extra-modes 'nyxt/mode/file-manager:file-manager-mode
+                              :input (uiop:native-namestring
+                                      (ffi-download-directory buffer))
+                              :sources (make-instance 'nyxt/mode/file-manager:file-source
+                                                      :name "Directories"
+                                                      :enable-marks-p nil
+                                                      :allow-directories t))))
+      (when directory
+        (ensure-directories-exist (uiop:ensure-directory-pathname directory))
+        (ffi-set-download-directory buffer directory)
+        (echo "Downloads will be saved to ~a."
+             (uiop:native-namestring (ffi-download-directory buffer)))))))
+
 (define-command-global download-hint-url (buffer)
   "Prompt for element hints and download them."
   (nyxt/mode/hint:query-hints

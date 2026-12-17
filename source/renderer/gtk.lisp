@@ -417,6 +417,10 @@ EPHEMERAL-P keeps cookies and site data in memory."
          (cookie-manager (webkit:webkit-web-context-get-cookie-manager context))
          (gtk-extensions-path (files:expand (make-instance 'gtk-extensions-directory))))
     (webkit:webkit-web-context-set-spell-checking-enabled context t)
+    (when-let ((proxy (and *browser* (proxy-server *browser*))))
+      (webkit:webkit-web-context-set-network-proxy-settings
+       context :webkit-network-proxy-mode-custom
+       (webkit:webkit-network-proxy-settings-new proxy (cffi:null-pointer))))
     ;; Need to set the initial language list.
     (let ((pointer (cffi:foreign-alloc :string
                                        :initial-contents (list (or (uiop:getenv "LANG")
@@ -2202,6 +2206,17 @@ non-null pointer."
 (define-ffi-settings-accessor smooth-scrolling-enabled-p webkit:webkit-settings-enable-smooth-scrolling)
 (define-ffi-settings-accessor media-enabled-p webkit:webkit-settings-enable-media)
 (define-ffi-settings-accessor auto-load-image-enabled-p webkit:webkit-settings-auto-load-images)
+
+(define-ffi-method ffi-buffer-spell-checking-enabled-p ((buffer gtk-buffer))
+  (when-let ((view (gtk-object buffer)))
+    (webkit:webkit-web-context-get-spell-checking-enabled
+     (webkit:webkit-web-view-web-context view))))
+(define-ffi-method (setf ffi-buffer-spell-checking-enabled-p)
+    (value (buffer gtk-buffer))
+  (when-let ((view (gtk-object buffer)))
+    (webkit:webkit-web-context-set-spell-checking-enabled
+     (webkit:webkit-web-view-web-context view) value))
+  value)
 
 (defmethod ffi-buffer-blocked-hosts ((buffer gtk-buffer))
   (blocked-hosts buffer))

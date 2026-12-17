@@ -8,7 +8,10 @@ It leverages `enchant' under the hood."))
 (in-package :nyxt/mode/spell-check)
 
 (define-mode spell-check-mode ()
-  "Enable spell checking of various text sources."
+  "Enable spell checking of various text sources.
+The mode's commands check words with Enchant; enabling the mode also
+turns on the renderer's own spell-checking (the red squiggles) where
+the engine exposes that setting (GTK; on CEF it is a no-op)."
   ((visible-in-status-p nil)
    (spell-check-language
     "en_US"
@@ -26,8 +29,18 @@ For a list of more languages available, see `spell-check-list-languages'.")
       (list
        "z =" 'spell-check-word)))))
 
-(define-configuration document-buffer
-  ((default-modes (cons 'spell-check-mode %slot-value%))))
+;; NOTE: `spell-check-mode' is deliberately not in anyone's default
+;; modes. It used to be forced onto all document buffers at load time,
+;; which made it impossible to switch off for good (issue #3662).
+;; Enable it explicitly in your configuration if you want it.
+
+(defmethod enable ((mode spell-check-mode) &key)
+  ;; The red squiggles come from the renderer, not from this mode's own
+  ;; commands; tie them to the mode where the engine allows it (GTK).
+  (setf (ffi-buffer-spell-checking-enabled-p (buffer mode)) t))
+
+(defmethod disable ((mode spell-check-mode) &key)
+  (setf (ffi-buffer-spell-checking-enabled-p (buffer mode)) nil))
 
 (defmacro with-spell-check ((variable buffer) &body body)
   (alex:with-gensyms (mode)

@@ -389,6 +389,27 @@ Setf-able."))
 (define-ffi-generic ffi-buffer-download (buffer url)
   (:documentation "Download URL using the BUFFER web view."))
 
+(define-ffi-generic ffi-buffer-spell-checking-enabled-p (buffer)
+  (:setter-p t)
+  (:documentation "Return non-nil when the renderer spell-checks BUFFER
+\(the red squiggles). Setf-able. Engines without a spell-check setting
+\(CEF) leave this a no-op."))
+
+(define-ffi-generic ffi-download-directory (buffer)
+  (:method ((buffer context-buffer))
+    (files:expand (download-directory buffer)))
+  (:documentation "Return BUFFER's expanded download directory."))
+
+(define-ffi-generic ffi-set-download-directory (buffer directory)
+  (:method ((buffer context-buffer) directory)
+    (setf (download-directory buffer)
+          (make-instance 'download-directory
+                         :base-path (uiop:ensure-directory-pathname directory)))
+    directory)
+  (:documentation "Set BUFFER's download directory to DIRECTORY.
+Renderers may apply this globally to subsequent downloads (CEF keeps a
+single browser-wide download directory)."))
+
 (define-ffi-generic ffi-buffer-zoom-ratio (buffer)
   (:method ((buffer t))
     (ps-eval :buffer buffer (ps:chain document body style zoom)))
