@@ -19,6 +19,21 @@
     (assert-true (nyxt::dead-buffer-p first-buffer))
     (assert-false (nyxt::dead-buffer-p second-buffer))))
 
+(define-test container-state-skips-unchanged ()
+  "`with-container-state' runs a body once per distinct state."
+  (let ((window (make-instance 'buffer))
+        (runs 0))
+    (flet ((apply-state (state)
+             (nyxt::with-container-state (window :test state)
+               (incf runs))))
+      (apply-state 1)
+      (apply-state 1)         ; skipped
+      (apply-state 2)         ; runs
+      (apply-state 1)         ; runs again: last state was 2
+      (apply-state 2))
+    (assert= 4 runs)
+    (assert-equal 2 (nyxt::container-state window :test))))
+
 (define-test panel-buffer-base-mode ()
   (let* ((*browser* (make-instance 'browser))
          (panel (make-instance 'panel-buffer)))
