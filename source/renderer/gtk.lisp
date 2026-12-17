@@ -2368,6 +2368,8 @@ WebKit's filter language accepts a restricted regular expression."
          (values string &optional))
 (defun maybe-fix-pdfjs-filename (suggested-file-name uri)
   (let* ((path (and (quri:uri-p uri) (quri:uri-path uri)))
+         ;; URI paths arrive percent-encoded; save the decoded name.
+         (path (and (stringp path) (quri:url-decode path :lenient t)))
          (type (and (stringp path) (ignore-errors (pathname-type path)))))
     (if (and (string= suggested-file-name "document.pdf")
              (string-equal type "pdf"))
