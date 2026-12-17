@@ -18,6 +18,10 @@ Important pieces of functionality are:
 - Heading navigation, including an outline panel of the current page.
 - Frame selection."
   ((visible-in-status-p nil)
+   (mailto-handler
+    nil
+    :export nil
+    :documentation "The `request-resource-hook' handler that forwards `mailto:' links to the mail client.")
    (keyscheme-map
     (define-keyscheme-map "document-mode" ()
       keyscheme:default
@@ -364,6 +368,73 @@ The amount scrolled is determined by the buffer's `horizontal-scroll-distance'."
   "Reset BUFFER zoom to 0."
   (setf (ffi-buffer-zoom-ratio buffer) 0.0))
 
+(defmethod enable ((mode document-mode) &key)
+  ;; Forward `mailto:' links to the user's mail client instead of
+  ;; trying (and failing) to load them as pages (issue #3590).
+  (when (and (network-buffer-p (buffer mode)) (not (mailto-handler mode)))
+    (setf (mailto-handler mode)
+          (url-dispatching-handler
+           'mailto-handler
+           (match-scheme "mailto")
+           (lambda (url)
+             (if *open-program*
+                 (uiop:launch-program (list *open-program* (render-url url)))
+                 (echo-warning "No program configured to open mailto: links."))
+             nil)))
+    (hooks:add-hook (request-resource-hook (buffer mode))
+                    (mailto-handler mode))))
+
+(defmethod disable ((mode document-mode) &key)
+  (when (and (mailto-handler mode) (buffer mode)
+             (network-buffer-p (buffer mode)))
+    (hooks:remove-hook (request-resource-hook (buffer mode))
+                       (mailto-handler mode))))
+
+(defmethod on-signal-load-finished ((mode document-mode) url title)
+  (declare (ignore title))
+  ;; Apply the user's initial zoom once per buffer (issue #3742): the
+  ;; `zoom-ratio' slot is still NIL until something sets it, so later
+  ;; navigations and manual zooms are left alone. Internal pages keep
+  ;; their authored layout.
+  (let ((buffer (buffer mode)))
+    (when (and (typep buffer 'document-buffer)
+               (not (string= "nyxt" (quri:uri-scheme url))))
+      (when (and (initial-zoom-ratio buffer)
+                 (null (zoom-ratio buffer)))
+        (setf (ffi-buffer-zoom-ratio buffer)
+              (initial-zoom-ratio buffer)))
+      ;; Forward `mailto:' clicks to the mail client (issue #3590).
+      ;; CEF navigations to mailto: never reach the request decider or
+      ;; the `request-resource-hook', so intercept the click in-page
+      ;; and report it through a `lisp:' callback (which receives the
+      ;; query alist when it takes one argument).
+      (nyxt::lisp-url :id "mailto" :buffer buffer :title "mailto"
+                :callback (lambda (query)
+                            (when-let ((href (assoc-value query "href"
+                                                          :test #'equal)))
+                              (if *open-program*
+                                  (uiop:launch-program
+                                   (list *open-program* href))
+                                  (echo-warning "No program configured to open mailto: links.")))))
+      (ps-eval :async t :buffer buffer
+        (ps:chain document
+                  (add-event-listener
+                   "click"
+                   (lambda (event)
+                     (let ((link (ps:chain (ps:@ event target)
+                                           (closest "a[href]"))))
+                       (when (and link
+                                  (ps:chain (ps:@ link href) (to-lower-case)
+                                            (starts-with "mailto:")))
+                         (ps:chain event (prevent-default))
+                         (fetch
+                          (ps:+ "lisp://callback/mailto?buffer="
+                                (ps:lisp (princ-to-string (id buffer)))
+                                "&href="
+                                (ps:chain window encode-u-r-i-component
+                                          (ps:@ link href)))
+                          (ps:create :mode "no-cors")))))))))))
+
 (define-class heading ()
   ((inner-text "" :documentation "The inner text of the heading within the document.")
    (element nil :documentation "The header-representing element of `document-model'.")
@@ -559,6 +630,23 @@ one document Y per heading."
                   (nthcdr 3 offsets)))
           (values headings offsets))))))
 
+(-> headings-with-current-first (list (or null cons)) list)
+(defun headings-with-current-first (headings offsets)
+  "Return HEADINGS with the current heading first.
+OFFSETS are the page metrics and heading positions from `get-headings'."
+  (let ((index (when (and headings
+                          (consp offsets)
+                          (realp (second offsets))
+                          (realp (third offsets)))
+                 (heading-at-scroll (nthcdr 3 offsets)
+                                    (first offsets)
+                                    (second offsets)
+                                    (third offsets)))))
+    (if index
+        (cons (nth index headings)
+              (remove (nth index headings) headings))
+        headings)))
+
 (-> current-heading (buffer) (maybe heading))
 (defun current-heading (buffer)
   "Return the heading at the top of BUFFER.
@@ -588,8 +676,13 @@ This is the heading the outline marks."
     (lambda-command scroll-page-to-heading* (heading)
       "Scroll to heading."
       (scroll-page-to-heading heading)))
-   (prompter:constructor (lambda (source)
-                           (get-headings :buffer (buffer source))))
+   (prompter:constructor
+    (lambda (source)
+      ;; Start on the heading at the top of the page, not always the first
+      ;; one (issue #3512).
+      (multiple-value-bind (headings offsets)
+          (get-headings :buffer (buffer source))
+        (headings-with-current-first headings offsets))))
    (prompter:actions-on-return (lambda-unmapped-command scroll-page-to-heading))))
 
 (defmethod prompter:object-attributes ((heading heading) (source heading-source))

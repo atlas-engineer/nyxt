@@ -658,6 +658,13 @@ It is an implementation detail and must not be set by the user.")
     0.1
     :type float
     :documentation "The step size for zooming in and out.")
+   (initial-zoom-ratio
+    nil
+    :type (or null float)
+    :documentation "Zoom ratio applied to BUFFER after its first page load
+finishes, when non-nil. NIL (the default) leaves the renderer default
+untouched. This is the user-facing knob; `zoom-ratio' itself remains an
+implementation detail. See `zoom-page'.")
    (page-scroll-ratio
     0.90
     :type float
@@ -953,6 +960,11 @@ elements, runs `update-document-model'."
                 (t
                  (update-document-model :buffer buffer)
                  (slot-value buffer 'document-model))))))))
+
+(defmethod keep-search-marks-p ((buffer buffer))
+  ;; Only document buffers carry search marks; other buffers (e.g. the
+  ;; prompt buffer hosting a nested search) keep none (issue #3755).
+  nil)
 
 (defmethod keywords ((buffer buffer))
   nil)
