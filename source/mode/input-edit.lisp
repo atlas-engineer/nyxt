@@ -30,10 +30,11 @@ function."))
   (ps:chain (nyxt/ps:active-element document) selection-start))
 
 (define-parenscript set-active-input-area-cursor (buffer selection-start selection-end)
-  (ps:chain (nyxt/ps:active-element document)
-            (set-selection-range
-             (ps:lisp selection-start)
-             (ps:lisp selection-end))))
+  ;; Delegate to `nyxt/ps:set-caret' so that the caret is also scrolled
+  ;; into view (issue #3597); plain `setSelectionRange' does not scroll.
+  (nyxt/ps:set-caret (nyxt/ps:active-element document)
+                     (ps:lisp selection-start)
+                     (ps:lisp selection-end)))
 
 (export-always 'with-text-buffer)
 (defmacro with-text-buffer ((buffer-name cursor-name
@@ -162,6 +163,15 @@ Run the BODY in the environment with these bound."
                                     (cluffer:cursor-position cursor))
       (sync-prompt-input-area buffer))))
 
+(define-input-edit-command move-beginning-of-input (buffer)
+  "Move cursor to the beginning of the input."
+  (set-active-input-area-cursor buffer 0 0))
+
+(define-input-edit-command move-end-of-input (buffer)
+  "Move cursor to the end of the input."
+  (with-input-area (buffer contents cursor-position)
+    (set-active-input-area-cursor buffer (length contents) (length contents))))
+
 (define-mode input-edit-mode ()
   "Mode for editing input areas in HTML.
 Overrides many of the bindings in other modes, so you will have to
@@ -170,6 +180,10 @@ disable/enable it as necessary."
     (define-keyscheme-map "input-edit-mode" ()
       keyscheme:emacs
       (list
+       "C-a" 'move-beginning-of-input
+       "C-e" 'move-end-of-input
+       "Home" 'move-beginning-of-input
+       "End" 'move-end-of-input
        "C-b" 'cursor-backwards
        "C-f" 'cursor-forwards
        "C-d" 'delete-forwards
@@ -178,4 +192,12 @@ disable/enable it as necessary."
        "M-backspace" 'delete-backwards-word
        "C-backspace" 'delete-backwards-word
        "M-d" 'delete-forwards-word
-       "C-g" 'input-edit-mode)))))
+       "C-g" 'input-edit-mode)
+      keyscheme:cua
+      (list
+       "Home" 'move-beginning-of-input
+       "End" 'move-end-of-input)
+      keyscheme:vi-normal
+      (list
+       "Home" 'move-beginning-of-input
+       "End" 'move-end-of-input)))))

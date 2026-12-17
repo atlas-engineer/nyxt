@@ -65,6 +65,7 @@ at least one."
        (let ((range (chain window (get-selection) (get-range-at 0))))
          (list (@ range start-offset) (@ range end-offset)))))))
 
+(export-always 'set-caret)
 (defpsmacro set-caret (element &optional start end)
   `(let* ((element ,element)
           (tag-name (chain element tag-name))
@@ -76,7 +77,44 @@ at least one."
        ((or (string= tag-name "INPUT")
             (string= tag-name "TEXTAREA"))
         (setf (chain element selection-start) (or start nil)
-              (chain element selection-end) (or end start nil)))
+              (chain element selection-end) (or end start nil))
+        ;; Setting the selection programmatically does not scroll the
+        ;; caret into view (issue #3597): adjust scroll offsets here,
+        ;; measuring the caret position on a canvas (input) or by line
+        ;; (textarea).
+        (let* ((caret (or start 0))
+               (text (chain element value (substring 0 caret)))
+               (style (chain window (get-computed-style element))))
+          (let* ((ctx (chain (chain document (create-element "canvas"))
+                             (get-context "2d")))
+                 (caret-x (progn
+                            (setf (@ ctx font)
+                                  (+ (chain style "font-size")" "
+                                     (chain style "font-family")))
+                            (chain ctx (measure-text text) width)))
+                 (left (chain element scroll-left))
+                 (right (+ left (chain element client-width))))
+            (cond
+              ((< caret-x left)
+               (setf (chain element scroll-left) (max 0 (- caret-x 4))))
+              ((< right caret-x)
+               (setf (chain element scroll-left)
+                     (+ (- caret-x (chain element client-width)) 8))))
+            (when (string= tag-name "TEXTAREA")
+              (let* ((lh-raw (parse-float (chain style "line-height")))
+                     (lh (if (is-nan lh-raw)
+                             (* (parse-float (chain style "font-size")) 1.2)
+                             lh-raw))
+                     (caret-y (* (chain (chain text (split "\\n")) length)
+                                 lh))
+                     (top (chain element scroll-top))
+                     (bottom (+ top (chain element client-height))))
+                (cond
+                  ((< caret-y top)
+                   (setf (chain element scroll-top) caret-y))
+                  ((< bottom caret-y)
+                   (setf (chain element scroll-top)
+                         (- caret-y (chain element client-height))))))))))
        ((chain element is-content-editable)
         (let* ((selection (chain window (get-selection)))
                (range (chain document (create-range))))
@@ -104,21 +142,27 @@ at least one."
               (+ (chain element value (substring 0 origin))
                  ,input-text
                  (chain element value
-                        (substring end (chain element value length))))))
+                        (substring end (chain element value length)))))
+        ;; Collapse the caret to just after the inserted text. (The
+        ;; trailing `set-caret' this used to share with the branch below
+        ;; never passed ELEMENT, so it was a no-op.)
+        (set-caret element (+ origin (chain ,input-text length))))
        ((chain element is-content-editable)
-        ;; TODO: Implement caret movement, as in
+        ;; Go through the browser editing pipeline instead of splicing
+        ;; `inner-text': replacing it destroys the DOM structure of rich
+        ;; editors, which then re-render the pasted text a second time
+        ;; (issue #3738, X's composer). `execCommand' fires the proper
+        ;; input events and leaves the caret after the inserted text.
+        ;; Fall back to splicing only when the browser refuses it.
+        ;; TODO: Implement caret movement for the fallback, as in
         ;; https://stackoverflow.com/questions/6249095/how-to-set-the-caret-cursor-position-in-a-contenteditable-element-div
-        (setf (chain element inner-text)
-              (+ (chain element inner-text (substring 0 origin))
-                 ,input-text
-                 (chain element inner-text
-                        (substring end
-                                   (chain element inner-text length)))))))
-     (set-caret
-      (if (= origin end)
-          (+ origin (chain ,input-text length))
-          origin)
-      (+ origin (chain ,input-text length)))))
+        (unless (chain document (exec-command "insertText" f ,input-text))
+          (setf (chain element inner-text)
+                (+ (chain element inner-text (substring 0 origin))
+                   ,input-text
+                   (chain element inner-text
+                          (substring end
+                                     (chain element inner-text length))))))))))
 
 (export-always 'element-editable-p)
 (defpsmacro element-editable-p (element)
