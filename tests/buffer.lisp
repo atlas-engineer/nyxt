@@ -19,6 +19,18 @@
     (assert-true (nyxt::dead-buffer-p first-buffer))
     (assert-false (nyxt::dead-buffer-p second-buffer))))
 
+(define-test keywords-are-computed-lazily ()
+  "Keyword extraction runs on first access and is cached."
+  (let* ((*browser* (make-instance 'browser))
+         (buffer (make-instance 'web-buffer)))
+    (setf (nyxt::document-model buffer)
+          (plump:parse "<p>nyxt nyxt browser keywords extraction test</p>"))
+    (assert-false (nyxt::keywords-computed-p buffer))
+    (let ((first (nyxt::keywords buffer)))
+      (assert-true (nyxt::keywords-computed-p buffer))
+      (assert-true (not (null first)))
+      (assert-eq first (nyxt::keywords buffer)))))
+
 (define-test container-state-skips-unchanged ()
   "`with-container-state' runs a body once per distinct state."
   (let ((window (make-instance 'buffer))

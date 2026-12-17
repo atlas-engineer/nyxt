@@ -819,7 +819,13 @@ NIL until a capture succeeds. Refreshed when the page finishes loading.")
     nil
     :type (or null vector)
     :documentation "Lossy WebP of the whole document, scaled to fit.
-NIL until a capture succeeds. Cleared when a load starts."))
+NIL until a capture succeeds. Cleared when a load starts.")
+   (keywords-computed-p
+    nil
+    :export nil
+    :documentation "Whether `keywords' has been computed for the current document.
+The extraction is deferred to the first `keywords' access because it costs
+tens of milliseconds on large pages."))
   (:export-class-name-p t)
   (:export-accessor-names-p t)
   (:export-predicate-name-p t)
@@ -905,11 +911,10 @@ Return the created buffer."
       (unless (uiop:emptyp (plump:text dom))
         (setf (document-model buffer) dom)
         (when (web-buffer-p buffer)
-          (setf (keywords buffer)
-                (analysis:extract-keywords
-                 (str:join " "
-                           (map 'list #'plump:text
-                                (clss:select "p" dom))))))))))
+          ;; Invalidate the lazy keyword cache; extraction itself is
+          ;; deferred to the first `keywords' access.
+          (setf (slot-value buffer 'keywords) nil
+                (keywords-computed-p buffer) nil))))))
 
 (export-always 'dead-buffer-p)
 (defun dead-buffer-p (buffer)
@@ -966,8 +971,15 @@ elements, runs `update-document-model'."
 
 (defmethod keywords ((buffer web-buffer))
   "Return the terms that best describe the contents of BUFFER.
-They are parsed when the page's document is read. NIL until then, and when
-the page has none."
+They are computed on first use (extraction is expensive on large pages)
+and cached until the document changes. NIL when the page has none."
+  (unless (keywords-computed-p buffer)
+    (when-let ((dom (slot-value buffer 'document-model)))
+      (setf (slot-value buffer 'keywords)
+            (analysis:extract-keywords
+             (str:join " "
+                       (map 'list #'plump:text (clss:select "p" dom))))
+            (keywords-computed-p buffer) t)))
   (slot-value buffer 'keywords))
 
 (define-class keyword-source (prompter:source)
