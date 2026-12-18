@@ -247,7 +247,8 @@ waits until a second has passed since the previous one."
                     page
                     (ps:ps
                       ((lambda ()
-                         (let ((page (ps:@ window nyxt-minimap-page)))
+                         (let ((page (or (ps:@ window __cl-cef-page)
+                                         (ps:@ window nyxt-minimap-page))))
                            (if (and page (ps:@ page scrolling))
                                1
                                0))))))))
@@ -260,7 +261,7 @@ waits until a second has passed since the previous one."
   "Paint PANEL's page again once it is still.
 A paint that is already running, and further requests in the following
 second, collapse into one follow-up. The first paint waits a quarter-second
-so the page can settle. Later paints wait out a scroll gesture."
+so the page can settle. A paint waits until the page is still."
   (let (begin)
     (sera:synchronized (panel)
       (unless (or (closed-p panel) (dead-buffer-p panel))
@@ -296,8 +297,7 @@ so the page can settle. Later paints wait out a scroll gesture."
                    (not (closed-p panel))
                    (not (dead-buffer-p panel))))
          nil)
-        ((and (plusp (last-paint-time panel))
-              (minimap-page-scrolling-p page))
+        ((minimap-page-scrolling-p page)
          (sera:synchronized (panel)
            (setf (repaint-requested-p panel) t))
          (sleep 0.5))
