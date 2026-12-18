@@ -37,7 +37,7 @@ cd "$root"
 case $(uname -m) in
     arm64)
         cef_platform=macosarm64
-        CEF_SHA1="${CEF_SHA1:-dd487d3aeb4f28af24bac908eb0f06bc12f12522}"
+        CEF_SHA1="${CEF_SHA1:-d7c5d0143d92ea48927b453de4a6bcda10ef85ff}"
         ;;
     x86_64)
         cef_platform=macosx64
