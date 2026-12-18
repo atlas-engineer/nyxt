@@ -437,14 +437,17 @@ The list element keeps a row it has already built."
 (define-command-global set-download-directory (buffer)
   "Set the download directory for BUFFER."
   (when (context-buffer-p buffer)
-    (let ((directory (prompt1 :prompt "Download directory"
-                              :extra-modes 'nyxt/mode/file-manager:file-manager-mode
-                              :input (uiop:native-namestring
-                                      (ffi-download-directory buffer))
-                              :sources (make-instance 'nyxt/mode/file-manager:file-source
-                                                      :name "Directories"
-                                                      :enable-marks-p nil
-                                                      :allow-directories t))))
+    (let ((directory
+            (prompt1 :prompt "Download directory"
+                     :extra-modes
+                     'nyxt/mode/file-manager:file-manager-mode
+                     :input (uiop:native-namestring
+                             (ffi-download-directory buffer))
+                     :sources
+                     (make-instance 'nyxt/mode/file-manager:file-source
+                                    :name "Directories"
+                                    :enable-marks-p nil
+                                    :allow-directories t))))
       (when directory
         (ensure-directories-exist (uiop:ensure-directory-pathname directory))
         (ffi-set-download-directory buffer directory)

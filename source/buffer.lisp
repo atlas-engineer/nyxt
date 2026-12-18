@@ -823,9 +823,9 @@ NIL until a capture succeeds. Cleared when a load starts.")
    (keywords-computed-p
     nil
     :export nil
-    :documentation "Whether `keywords' has been computed for the current document.
-The extraction is deferred to the first `keywords' access because it costs
-tens of milliseconds on large pages."))
+    :documentation "Whether `keywords' has been computed for the current
+document. The extraction is deferred to the first `keywords' access because
+it costs tens of milliseconds on large pages."))
   (:export-class-name-p t)
   (:export-accessor-names-p t)
   (:export-predicate-name-p t)

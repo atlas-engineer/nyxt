@@ -929,7 +929,8 @@ already strings is left alone."
                                          (:raw t) (:command t)
                                          (:disabled-p boolean))
     t)
-(defun prompt-command-button (prompt-buffer &key id label raw command disabled-p)
+(defun prompt-command-button (prompt-buffer
+                              &key id label raw command disabled-p)
   "Return a button that runs COMMAND in PROMPT-BUFFER.
 LABEL is the tooltip. RAW is the button body, such as an icon.
 When DISABLED-P, the button is greyed out and does nothing."
@@ -992,7 +993,9 @@ The navigation buttons are disabled when there is a single source."
                                  prompt-buffer
                                  :id "next-source"
                                  :label (prompt-command-label
-                                         prompt-buffer :next-source "Next source")
+                                         prompt-buffer
+                                         :next-source
+                                         "Next source")
                                  :raw (gethash "down.svg" *static-data*)
                                  :command :next-source
                                  :disabled-p single-source-p)

@@ -551,7 +551,8 @@ or in the path under `page'."
 A title change used to redraw every tab; touching one label is O(1)."
   (when (show-tabs-p status)
     (ps-eval :async t :buffer status
-      (let ((tab (nyxt/ps:qs document (ps:lisp (format nil "#tab-~d" (id buffer))))))
+      (let ((tab (nyxt/ps:qs document
+                            (ps:lisp (format nil "#tab-~d" (id buffer))))))
         (when tab
           (let ((label (nyxt/ps:qs tab ".tab-label"))
                 (text (ps:lisp (tab-label buffer))))
@@ -629,7 +630,8 @@ that replace its children do not detach it (issue #3556)."
                  (lambda (event)
                    (let ((tabs (nyxt/ps:qs document "#tabs")))
                      (when (and tabs
-                                (or (ps:chain tabs (contains (ps:@ event target)))
+                                (or (ps:chain tabs
+                                              (contains (ps:@ event target)))
                                     (= (ps:@ event target) tabs)))
                        (ps:chain event (prevent-default))
                        (let* ((dy (ps:@ event delta-y))

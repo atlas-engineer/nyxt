@@ -21,7 +21,8 @@ Important pieces of functionality are:
    (mailto-handler
     nil
     :export nil
-    :documentation "The `request-resource-hook' handler that forwards `mailto:' links to the mail client.")
+    :documentation "The `request-resource-hook' handler that forwards `mailto:'
+links to the mail client.")
    (keyscheme-map
     (define-keyscheme-map "document-mode" ()
       keyscheme:default
@@ -379,7 +380,7 @@ The amount scrolled is determined by the buffer's `horizontal-scroll-distance'."
            (lambda (url)
              (if *open-program*
                  (uiop:launch-program (list *open-program* (render-url url)))
-                 (echo-warning "No program configured to open mailto: links."))
+                 (echo-warning "No program configured for mailto: links."))
              nil)))
     (hooks:add-hook (request-resource-hook (buffer mode))
                     (mailto-handler mode))))
@@ -409,13 +410,14 @@ The amount scrolled is determined by the buffer's `horizontal-scroll-distance'."
       ;; and report it through a `lisp:' callback (which receives the
       ;; query alist when it takes one argument).
       (nyxt::lisp-url :id "mailto" :buffer buffer :title "mailto"
-                :callback (lambda (query)
-                            (when-let ((href (assoc-value query "href"
-                                                          :test #'equal)))
-                              (if *open-program*
-                                  (uiop:launch-program
-                                   (list *open-program* href))
-                                  (echo-warning "No program configured to open mailto: links.")))))
+                      :callback
+                      (lambda (query)
+                        (when-let ((href (assoc-value query "href"
+                                                      :test #'equal)))
+                          (if *open-program*
+                              (uiop:launch-program (list *open-program* href))
+                              (echo-warning
+                               "No program configured for mailto: links.")))))
       (ps-eval :async t :buffer buffer
         (ps:chain document
                   (add-event-listener

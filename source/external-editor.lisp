@@ -29,14 +29,19 @@ so invoke on a separate thread when possible."
             (let ((element (nyxt/ps:active-element document)))
               (when (nyxt/ps:element-editable-p element)
                 (ps:chain element (select))
-                (ps:chain element (set-attribute "nyxt-external-editor-target" "1"))
+                (ps:chain element
+                          (set-attribute "nyxt-external-editor-target" "1"))
                 t)))
       (let ((content (%edit-with-external-editor (ffi-buffer-copy buffer))))
         (when content
           (ps-eval :async t :buffer buffer
-            (let ((element (nyxt/ps:qs document "[nyxt-external-editor-target]")))
+            (let ((element
+                    (nyxt/ps:qs document
+                                "[nyxt-external-editor-target]")))
               (when element
-                (ps:chain element (remove-attribute "nyxt-external-editor-target"))
+                (ps:chain element
+                          (remove-attribute
+                           "nyxt-external-editor-target"))
                 (ps:chain element (focus))
                 (ps:chain element (select))
                 (nyxt/ps:insert-at element (ps:lisp content))))))))))

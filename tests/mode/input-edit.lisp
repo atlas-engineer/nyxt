@@ -15,4 +15,5 @@
     (assert-true (typep cursor 'cluffer:cursor))
     (assert-string= "bar" (text-buffer::word-at-cursor cursor))
     (text-buffer::replace-word-at-cursor cursor "qux")
-    (assert-string= "foo qux" (text-buffer::string-representation text-buffer))))
+    (assert-string=
+     "foo qux" (text-buffer::string-representation text-buffer))))

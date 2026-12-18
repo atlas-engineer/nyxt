@@ -697,7 +697,8 @@ return a boolean.  It defines an equivalence relation induced by EQ-FN-LIST.
     (some (curry #'eq (quri:uri-port (url url-designator)))
           (cons port other-ports))))
 
-(-> match-file-extension (string &rest string) (function (url-designator) boolean))
+(-> match-file-extension (string &rest string)
+    (function (url-designator) boolean))
 (export-always 'match-file-extension)
 (defun match-file-extension (extension &rest other-extensions)
   "Return a predicate for URL designators matching one of EXTENSION or OTHER-EXTENSIONS."

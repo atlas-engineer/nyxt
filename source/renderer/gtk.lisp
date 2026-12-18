@@ -2385,12 +2385,13 @@ Path separators and control characters are replaced with spaces."
 
 (sera:-> maybe-fix-pdfjs-filename (string quri:uri &optional t)
          (values string &optional))
-(defun maybe-fix-pdfjs-filename (suggested-file-name uri &optional fallback-name)
-  "Return a better file name than SUGGESTED-FILE-NAME for URI.
+(defun maybe-fix-pdfjs-filename (suggested-file-name url
+                                &optional fallback-name)
+  "Return a better file name than SUGGESTED-FILE-NAME for URL.
 PDF.js always suggests \"document.pdf\"; recover the name from the URL,
 else from FALLBACK-NAME (such as the page title)."
-  (let* ((path (and (quri:uri-p uri) (quri:uri-path uri)))
-         ;; URI paths arrive percent-encoded; save the decoded name.
+  (let* ((path (and (quri:uri-p url) (quri:uri-path url)))
+         ;; URL paths arrive percent-encoded; save the decoded name.
          (path (and (stringp path) (quri:url-decode path :lenient t)))
          (type (and (stringp path) (ignore-errors (pathname-type path)))))
     (if (string= suggested-file-name "document.pdf")

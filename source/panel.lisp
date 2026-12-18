@@ -602,18 +602,18 @@ most of its native setters then receive unchanged values. Caching the
 last applied state lets it skip those redundant FFI calls.")
 
 (defun container-state (window key)
-  (cdr (assoc key (gethash window *container-state*))))
+  (rest (assoc key (gethash window *container-state*))))
 
 (defun (setf container-state) (value window key)
   (let ((alist (gethash window *container-state*)))
     (setf (gethash window *container-state*)
-          (acons key value (remove key alist :key #'car :test #'eq))))
+          (acons key value (remove key alist :key #'first :test #'eq))))
   value)
 
 (defmacro with-container-state ((window key state) &body body)
-  "Run BODY only when STATE differs from the last STATE applied for WINDOW and KEY.
-The state is recorded only after BODY succeeds, so a failing native call
-is retried on the next invocation."
+  "Run BODY only when STATE differs from the last STATE applied.
+WINDOW and KEY identify the state. The state is recorded only after BODY
+succeeds, so a failing native call is retried on the next invocation."
   (alex:with-gensyms (new-state)
     `(let ((,new-state ,state))
        (unless (equal ,new-state (container-state ,window ,key))
@@ -639,15 +639,19 @@ is retried on the next invocation."
             (when (and (panel-buffer-p panel)
                        (visible-p panel)
                        (not (dead-buffer-p panel)))
-              (let ((first-on-side-p (ecase (side panel)
-                                       (:left (prog1 (not left-seen) (setf left-seen t)))
-                                       (:right (prog1 (not right-seen) (setf right-seen t))))))
+              (let ((first-on-side-p
+                      (ecase (side panel)
+                        (:left (prog1 (not left-seen)
+                                 (setf left-seen t)))
+                        (:right (prog1 (not right-seen)
+                                  (setf right-seen t))))))
                 (ffi-buffer-set-background-color panel "transparent")
                 (if page-fullscreen-p
                     (progn
                       (ffi-buffer-set-corner-radius panel 0)
                       (ffi-buffer-set-background-blur panel 0)
-                      (ffi-buffer-set-insets panel :top 0 :left 0 :bottom 0 :right 0))
+                      (ffi-buffer-set-insets panel
+                                             :top 0 :left 0 :bottom 0 :right 0))
                     (progn
                       (ecase (side panel)
                         (:left
@@ -661,7 +665,9 @@ is retried on the next invocation."
                                                 :top 12
                                                 :left 12
                                                 :bottom 0
-                                                :right (if first-on-side-p 12 0))))
+                                                :right (if first-on-side-p
+                                                           12
+                                                           0))))
                       (ffi-buffer-set-corner-radius panel 6)
                       (ffi-buffer-set-background-blur panel 20))))))))))
   nil)
@@ -681,9 +687,11 @@ is retried on the next invocation."
             (progn
               (ffi-buffer-set-corner-radius status 0)
               (ffi-buffer-set-background-blur status 0)
-              (ffi-buffer-set-insets status :top 0 :left 0 :bottom 0 :right 0))
+              (ffi-buffer-set-insets status
+                                     :top 0 :left 0 :bottom 0 :right 0))
             (progn
-              (ffi-buffer-set-insets status :top 12 :left 12 :bottom 5 :right 12)
+              (ffi-buffer-set-insets status
+                                     :top 12 :left 12 :bottom 5 :right 12)
               (ffi-buffer-set-corner-radius status 6)
               (ffi-buffer-set-background-blur status 20))))
       (when-let ((message (message-buffer window)))
@@ -691,8 +699,10 @@ is retried on the next invocation."
         (ffi-buffer-set-corner-radius message 0)
         (ffi-buffer-set-background-blur message 0)
         (if (page-fullscreen-p window)
-            (ffi-buffer-set-insets message :top 0 :left 0 :bottom 0 :right 0)
-            (ffi-buffer-set-insets message :top 0 :left 12 :bottom 0 :right 12)))))
+            (ffi-buffer-set-insets message
+                                   :top 0 :left 0 :bottom 0 :right 0)
+            (ffi-buffer-set-insets message
+                                   :top 0 :left 12 :bottom 0 :right 12)))))
   nil)
 
 (-> apply-prompt-container (window) t)
@@ -707,9 +717,11 @@ is retried on the next invocation."
           (progn
             (ffi-buffer-set-corner-radius prompt 0)
             (ffi-buffer-set-background-blur prompt 0)
-            (ffi-buffer-set-insets prompt :top 0 :left 0 :bottom 0 :right 0))
+            (ffi-buffer-set-insets prompt
+                                   :top 0 :left 0 :bottom 0 :right 0))
           (progn
-            (ffi-buffer-set-insets prompt :top 12 :left 12 :bottom 0 :right 12)
+            (ffi-buffer-set-insets prompt
+                                   :top 12 :left 12 :bottom 0 :right 12)
             (ffi-buffer-set-corner-radius prompt 6)
             (ffi-buffer-set-background-blur prompt 20)))))
   nil)
@@ -751,12 +763,14 @@ is retried on the next invocation."
                  (not (panel-buffer-p page))
                  (not (dead-buffer-p page)))
         (with-container-state (window :page-frame (list (id page)))
-          (ffi-buffer-set-insets page :top 0 :left 0 :bottom 0 :right 0)
+          (ffi-buffer-set-insets page
+                                 :top 0 :left 0 :bottom 0 :right 0)
           (ffi-buffer-set-corner-radius page 0)
           (ffi-buffer-set-background-blur page 0))
         (when (and *browser* (theme *browser*))
           (let ((color (theme:background-color (theme *browser*))))
-            (with-container-state (window :page-background (list (id page) color))
+            (with-container-state (window :page-background
+                                    (list (id page) color))
               (ffi-buffer-set-background-color page color))))
         (multiple-value-bind (top left bottom right)
             (window-safe-area-insets window)

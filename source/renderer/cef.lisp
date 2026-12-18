@@ -1121,14 +1121,15 @@ A strict-mode evaluation throws if that assignment is the first use of the name.
     (cef:download-url contents url)))
 
 (defmethod ffi-set-download-directory ((buffer cef-buffer) directory)
-  (let ((path (uiop:native-namestring (uiop:ensure-directory-pathname directory))))
-    (setf (cef:download-directory cef:*interface*) path)
+  (let ((native-path (uiop:native-namestring
+                      (uiop:ensure-directory-pathname directory))))
+    (setf (cef:download-directory cef:*interface*) native-path)
     ;; Runtime refresh of the engine-side directory. The cl-cef setter is
     ;; not exported, hence the double colon; ignore failures on engines
     ;; where it cannot take effect after initialization.
     (ffi-within-renderer-thread
      (lambda ()
-       (ignore-errors (cef::cl-cef-set-download-directory path)))))
+       (ignore-errors (cef::cl-cef-set-download-directory native-path)))))
   (call-next-method))
 
 (defmethod ffi-buffer-add-user-style ((buffer cef-buffer) (style cef-user-style))

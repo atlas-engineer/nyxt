@@ -180,7 +180,9 @@ JSON should have the format like what `get-document-body-json' produces:
                               (plump:make-cdata parent :text (or (j:get "text" json) "")))
                              ((string-equal name "#comment")
                               (plump:make-comment parent (or (j:get "text" json) "")))
-                             (t (plump:make-element parent (intern-tag-name name))))))
+                             (t
+                              (plump:make-element parent
+                                                  (intern-tag-name name))))))
                      (when (typep element 'plump:nesting-node)
                        (let* ((raw-children (j:get "children" json))
                               (children (if (stringp raw-children)
