@@ -5,7 +5,12 @@
   (:documentation "Package for the page minimap panel."))
 (in-package :nyxt/mode/minimap)
 
-(define-class minimap-panel (panel-buffer)
+(define-buffer-panel minimap-panel (:title "Minimap" :width 200 :reuse-p t)
+  "Panel that shows a minimap of the page.
+The picture is the page's `document-snapshot'. Scrolling moves the mark. It
+does not take a new snapshot while scrolling. Once the page is still, a new
+picture is painted when an image has loaded or the document has changed size.
+The document is painted offscreen, so the live view is not resized."
   ((mapped-page
     nil
     :type (maybe buffer)
@@ -55,15 +60,16 @@
     :type (maybe hooks:handler)
     :export nil
     :documentation "Handler on the window's `window-set-buffer-hook'."))
-  (:export-class-name-p t)
-  (:export-accessor-names-p t)
-  (:export-predicate-name-p t)
-  (:metaclass user-class)
-  (:documentation "Panel that shows the whole page, with the visible region marked.
-The picture is the page's `document-snapshot'. Scrolling moves the mark. It
-does not take a new snapshot while scrolling. Once the page is still, a new
-picture is painted when an image has loaded or the document has changed size.
-The document is painted offscreen, so the live view is not resized."))
+  (setf (closed-p panel) nil)
+  (unless (minimap-showing-p panel)
+    (ffi-buffer-load panel (quri:uri (nyxt-url 'minimap))))
+  (minimap-ensure-switch panel)
+  (let ((page (and (window panel) (buffer (window panel)))))
+    (when (minimap-mappable-p page)
+      (minimap-detach-page panel)
+      (minimap-attach panel page)))
+  (when (minimap-showing-p panel)
+    (minimap-install-ui panel)))
 
 (-> minimap-mappable-p (t) boolean)
 (defun minimap-mappable-p (buffer)
@@ -888,22 +894,3 @@ callbacks, so this also puts the scroll reporter back."
                 (:img :id "minimap-image" :alt "" :draggable "false")
                 (:div :id "minimap-viewport")))))
 
-(define-command-global add-minimap-panel ((window window))
-  "Add a panel that shows a minimap of the page on the left of WINDOW."
-  (let ((panel (or (find-if #'minimap-panel-p (panel-buffers window))
-                   (add-panel-buffer window
-                                     (make-instance 'minimap-panel
-                                                    :side :left
-                                                    :title "Minimap"
-                                                    :width 200)))))
-    (setf (closed-p panel) nil)
-    (unless (minimap-showing-p panel)
-      (ffi-buffer-load panel (quri:uri (nyxt-url 'minimap))))
-    (minimap-ensure-switch panel)
-    (let ((page (and (window panel) (buffer (window panel)))))
-      (when (minimap-mappable-p page)
-        (minimap-detach-page panel)
-        (minimap-attach panel page)))
-    (when (minimap-showing-p panel)
-      (minimap-install-ui panel))
-    panel))

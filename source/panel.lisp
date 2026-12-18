@@ -108,13 +108,24 @@ A page loaded in the panel does not replace it."
       (ffi-focus-buffer page)))
   nil)
 
+(defvar *panels* '()
+  "The list of known panels, for internal use only.
+Each entry is (CLASS TITLE COMMAND).
+CLASS is a `panel-buffer' subclass. TITLE is the name shown in settings.
+COMMAND adds the panel to a window.
+`define-buffer-panel' adds one entry.")
+
 (export-always 'define-buffer-panel)
 (defmacro define-buffer-panel (name initargs &body body)
   "Define a `panel-buffer' subclass NAME and the command that opens it.
-INITARGS are passed to `make-instance'. The command places the panel on the left.
-The first string in BODY documents the class.
-The command is `add-NAME'. It takes WINDOW.
-BODY runs with PANEL bound to the new panel and WINDOW bound to that argument.
+INITARGS are passed to `make-instance', except `:reuse-p'.
+When `:reuse-p' is true, the command reuses a panel of this class already on
+the window.
+The first string in BODY documents the class. Its first sentence documents the
+command. A list of slot definitions may follow that string.
+The command is `add-NAME'. It takes WINDOW and places the panel on the left.
+BODY runs with PANEL bound to the panel and WINDOW bound to that argument.
+The class, its title, and the command are added to `*panels*'.
 
 Example:
 
@@ -129,47 +140,73 @@ Example:
       (alex:parse-body body :documentation t)
     (unless documentation
       (error "Panel ~a requires documentation." name))
-    (flet ((command-name ()
-             (without-package-locks
-               (intern (str:concat "ADD-" (symbol-name name))
-                       (symbol-package name))))
-           (command-documentation ()
-             (let* ((base (string-right-trim ". " documentation))
-                    (base (if (uiop:string-prefix-p "Panel" base)
-                              (str:concat "Add a panel"
-                                          (subseq base (length "Panel")))
-                              base)))
-               (format nil "~a on the left of WINDOW." base)))
-           (symbol-from-caller (string)
-             (without-package-locks
-               (or (find-symbol string *package*)
-                   (loop for package in (package-use-list *package*)
-                         do (multiple-value-bind (symbol status)
-                                (find-symbol string package)
-                              (when (eq status :external)
-                                (return symbol))))
-                   (intern string *package*)))))
-      (let ((command (command-name))
-            (panel-var (symbol-from-caller "PANEL"))
-            (window-var (symbol-from-caller "WINDOW")))
-        `(progn
-           (eval-always
-             (define-class ,name (panel-buffer)
-               ()
-               (:export-class-name-p t)
-               (:export-accessor-names-p t)
-               (:export-predicate-name-p t)
-               (:metaclass user-class)
-               (:documentation ,documentation)))
-           (define-command-global ,command ((,window-var window))
-             ,(command-documentation)
-             (let ((,panel-var (add-panel-buffer ,window-var
-                                                 (make-instance ',name
-                                                                :side :left
-                                                                ,@initargs))))
-               ,@declarations
-               ,@forms
-               ,panel-var)))))))
+    (let* ((slots (if (and (consp (first forms))
+                           (every #'consp (first forms)))
+                      (first forms)
+                      '()))
+           (forms (if slots (rest forms) forms))
+           (reuse-p (getf initargs :reuse-p))
+           (initargs (alex:remove-from-plist initargs :reuse-p)))
+      (flet ((command-name ()
+               (without-package-locks
+                 (intern (str:concat "ADD-" (symbol-name name))
+                         (symbol-package name))))
+             (predicate-name ()
+               (without-package-locks
+                 (intern (str:concat (symbol-name name) "-P")
+                         (symbol-package name))))
+             (command-documentation ()
+               (let* ((sentence (string-right-trim
+                                 ". "
+                                 (first (ppcre:split "\\.\\s" documentation))))
+                      (base (if (uiop:string-prefix-p "Panel" sentence)
+                                (str:concat "Add a panel"
+                                            (subseq sentence (length "Panel")))
+                                sentence)))
+                 (format nil "~a on the left of WINDOW." base)))
+             (symbol-from-caller (string)
+               (without-package-locks
+                 (or (find-symbol string *package*)
+                     (loop for package in (package-use-list *package*)
+                           do (multiple-value-bind (symbol status)
+                                  (find-symbol string package)
+                                (when (eq status :external)
+                                  (return symbol))))
+                     (intern string *package*)))))
+        (let ((command (command-name))
+              (predicate (when reuse-p (predicate-name)))
+              (panel-var (symbol-from-caller "PANEL"))
+              (window-var (symbol-from-caller "WINDOW")))
+          `(progn
+             (eval-always
+               (define-class ,name (panel-buffer)
+                 ,slots
+                 (:export-class-name-p t)
+                 (:export-accessor-names-p t)
+                 (:export-predicate-name-p t)
+                 (:metaclass user-class)
+                 (:documentation ,documentation)))
+             (define-command-global ,command ((,window-var window))
+               ,(command-documentation)
+               (let ((,panel-var ,(if reuse-p
+                                      `(or (find-if #',predicate
+                                                    (panel-buffers ,window-var))
+                                           (add-panel-buffer
+                                            ,window-var
+                                            (make-instance ',name
+                                                           :side :left
+                                                           ,@initargs)))
+                                      `(add-panel-buffer
+                                        ,window-var
+                                        (make-instance ',name
+                                                       :side :left
+                                                       ,@initargs)))))
+                 ,@declarations
+                 ,@forms
+                 ,panel-var))
+             (setf *panels* (delete ',name *panels* :key #'first))
+             (push (list ',name ,(or (getf initargs :title) "") ',command)
+                   *panels*)))))))
 
 (define-mode panel-mode ()
   "Base mode for `panel-buffer'.

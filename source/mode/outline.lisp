@@ -3,7 +3,10 @@
 
 (in-package :nyxt/mode/document)
 
-(define-class outline-panel (panel-buffer)
+(define-buffer-panel outline-panel (:title "Outline" :reuse-p t)
+  "Panel that lists the headings of the page.
+The headings are the ones `jump-to-heading' offers. Choosing one scrolls the
+page to it. The heading at the top of the page is marked."
   ((mapped-page
     nil
     :type (maybe buffer)
@@ -48,13 +51,14 @@
     :type (maybe hooks:handler)
     :export nil
     :documentation "Handler on the window's `window-set-buffer-hook'."))
-  (:export-class-name-p t)
-  (:export-accessor-names-p t)
-  (:export-predicate-name-p t)
-  (:metaclass user-class)
-  (:documentation "Panel that lists the headings of the page beside it.
-The headings are the ones `jump-to-heading' offers. Choosing one scrolls the
-page to it. The heading at the top of the page is marked."))
+  (setf (closed-p panel) nil)
+  (outline-ensure-switch panel)
+  (let ((page (and (window panel) (buffer (window panel)))))
+    (when (outline-mappable-p page)
+      (unless (eq page (mapped-page panel))
+        (outline-detach-page panel)
+        (outline-follow panel page))))
+  (outline-reload panel))
 
 (-> outline-mappable-p (t) boolean)
 (defun outline-mappable-p (buffer)
@@ -500,19 +504,3 @@ written back."
   (outline-detach-page panel)
   (outline-remove-switch panel))
 
-(define-command-global add-outline-panel ((window window))
-  "Add a panel that lists the headings of the page on the left of WINDOW."
-  (let ((panel (or (find-if #'outline-panel-p (panel-buffers window))
-                   (add-panel-buffer window
-                                     (make-instance 'outline-panel
-                                                    :side :left
-                                                    :title "Outline")))))
-    (setf (closed-p panel) nil)
-    (outline-ensure-switch panel)
-    (let ((page (and (window panel) (buffer (window panel)))))
-      (when (outline-mappable-p page)
-        (unless (eq page (mapped-page panel))
-          (outline-detach-page panel)
-          (outline-follow panel page))))
-    (outline-reload panel)
-    panel))
