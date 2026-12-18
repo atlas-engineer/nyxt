@@ -59,7 +59,8 @@
                (hooks:once-on (nyxt:buffer-loaded-hook buffer) buffer
                  (lparallel.queue:push-queue t channel))
                (ffi-buffer-reload buffer)
-               (lparallel.queue:try-pop-queue channel :timeout 60))
+               (assert-true (lparallel.queue:try-pop-queue
+                             channel :timeout 60)))
              (nyxt/mode/search-buffer:search-document
               pattern
               :buffer buffer
