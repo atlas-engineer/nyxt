@@ -595,10 +595,11 @@ requests."
                   (request-id (lisp-request-id %url))
                   (query (quri:uri-query-params %url))
                   (buffer-id (parse-buffer-id (assoc-value query "buffer" :test 'equal)))
-                  ;; `buffer-get' (not `internal-buffer-list') so that
-                  ;; callbacks registered on regular web buffers (e.g.
-                  ;; the mailto click handler) are reachable too; the
-                  ;; latter only covers internal and auxiliary buffers.
+                  ;; `buffer-get' searches the main buffer table as well as
+                  ;; the auxiliary buffers of open windows (internal pages,
+                  ;; prompt, status, message, and panels), so callbacks
+                  ;; registered on any of them (e.g. the mailto click
+                  ;; handler) are reachable here.
                   (buffer (buffer-get buffer-id)))
         (let ((title (assoc-value query "title" :test 'equal)))
           (log:debug "Evaluate Lisp callback ~a in buffer ~a: ~a"

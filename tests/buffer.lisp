@@ -19,6 +19,19 @@
     (assert-true (nyxt::dead-buffer-p first-buffer))
     (assert-false (nyxt::dead-buffer-p second-buffer))))
 
+(define-test buffer-get-finds-auxiliary-buffers ()
+  (let* ((*browser* (make-instance 'browser))
+         (page (make-instance 'web-buffer))
+         (window (make-instance 'window :buffer page)))
+    (setf (gethash (id window) (nyxt::windows *browser*)) window)
+    (assert-eq page (nyxt::buffer-get (id page)))
+    (assert-eq (status-buffer window)
+               (nyxt::buffer-get (id (status-buffer window))))
+    (assert-eq (message-buffer window)
+               (nyxt::buffer-get (id (message-buffer window))))
+    (let ((*browser* nil))
+      (assert-false (nyxt::buffer-get (id page))))))
+
 (define-test tab-label-prefers-title ()
   "The status tab label is the title, or the domain/display text when empty."
   (let* ((*browser* (make-instance 'browser))
