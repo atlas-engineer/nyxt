@@ -240,21 +240,30 @@ Helper bundles are named after the nyxt executable."
 
 (defvar *css-color-cache* (make-hash-table :test #'equal)
   "Memoized `css-color-argb' results, keyed by the CSS color string.
-The same handful of theme colors is parsed for every view created.")
+The same handful of theme colors is parsed for every view created.
+The cache is cleared when it grows past 1024 entries.")
 
 (-> css-color-argb (string) (unsigned-byte 32))
 (defun css-color-argb (color)
   "Return COLOR as an opaque ARGB integer, or 0 when COLOR cannot be read."
-  (or (gethash color *css-color-cache*)
-      (setf (gethash color *css-color-cache*)
-            (let ((rgb (or (ignore-errors (cl-colors-ng:as-rgb color))
-                           (parse-srgb-color color))))
-              (if rgb
-                  (logior #xff000000
-                          (ash (round (* 255 (cl-colors-ng:rgb-red rgb))) 16)
-                          (ash (round (* 255 (cl-colors-ng:rgb-green rgb))) 8)
-                          (round (* 255 (cl-colors-ng:rgb-blue rgb))))
-                  0)))))
+  (sera:synchronized (*css-color-cache*)
+    (or (gethash color *css-color-cache*)
+        (progn
+          (when (> (hash-table-count *css-color-cache*) 1024)
+            (clrhash *css-color-cache*))
+          (setf (gethash color *css-color-cache*)
+                (let ((rgb (or (ignore-errors (cl-colors-ng:as-rgb color))
+                               (parse-srgb-color color))))
+                  (if rgb
+                      (logior #xff000000
+                              (ash (round
+                                    (* 255 (cl-colors-ng:rgb-red rgb)))
+                                   16)
+                              (ash (round
+                                    (* 255 (cl-colors-ng:rgb-green rgb)))
+                                   8)
+                              (round (* 255 (cl-colors-ng:rgb-blue rgb))))
+                      0)))))))
 
 (-> css-color-argb-alpha (string real) (unsigned-byte 32))
 (defun css-color-argb-alpha (color alpha)
