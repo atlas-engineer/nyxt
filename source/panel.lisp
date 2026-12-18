@@ -679,33 +679,35 @@ succeeds, so a failing native call is retried on the next invocation."
 (defun apply-status-container (window)
   "Inset, round, and blur WINDOW's status and message bars."
   (when window
-    (with-container-state
-        (window :status
-         (list (page-fullscreen-p window)
-               (id (status-buffer window))
-               (id (message-buffer window))))
-      (when-let ((status (status-buffer window)))
-        (ffi-buffer-set-background-color status "transparent")
-        (if (page-fullscreen-p window)
-            (progn
-              (ffi-buffer-set-corner-radius status 0)
-              (ffi-buffer-set-background-blur status 0)
-              (ffi-buffer-set-insets status
-                                     :top 0 :left 0 :bottom 0 :right 0))
-            (progn
-              (ffi-buffer-set-insets status
-                                     :top 12 :left 12 :bottom 5 :right 12)
-              (ffi-buffer-set-corner-radius status 6)
-              (ffi-buffer-set-background-blur status 20))))
-      (when-let ((message (message-buffer window)))
-        (ffi-buffer-set-background-color message "transparent")
-        (ffi-buffer-set-corner-radius message 0)
-        (ffi-buffer-set-background-blur message 0)
-        (if (page-fullscreen-p window)
-            (ffi-buffer-set-insets message
-                                   :top 0 :left 0 :bottom 0 :right 0)
-            (ffi-buffer-set-insets message
-                                   :top 0 :left 12 :bottom 0 :right 12)))))
+    (let ((status (status-buffer window))
+          (message (message-buffer window)))
+      (with-container-state
+          (window :status
+           (list (page-fullscreen-p window)
+                 (and status (id status))
+                 (and message (id message))))
+        (when status
+          (ffi-buffer-set-background-color status "transparent")
+          (if (page-fullscreen-p window)
+              (progn
+                (ffi-buffer-set-corner-radius status 0)
+                (ffi-buffer-set-background-blur status 0)
+                (ffi-buffer-set-insets status
+                                       :top 0 :left 0 :bottom 0 :right 0))
+              (progn
+                (ffi-buffer-set-insets status
+                                       :top 12 :left 12 :bottom 5 :right 12)
+                (ffi-buffer-set-corner-radius status 6)
+                (ffi-buffer-set-background-blur status 20))))
+        (when message
+          (ffi-buffer-set-background-color message "transparent")
+          (ffi-buffer-set-corner-radius message 0)
+          (ffi-buffer-set-background-blur message 0)
+          (if (page-fullscreen-p window)
+              (ffi-buffer-set-insets message
+                                     :top 0 :left 0 :bottom 0 :right 0)
+              (ffi-buffer-set-insets message
+                                     :top 0 :left 12 :bottom 0 :right 12))))))
   nil)
 
 (-> apply-prompt-container (window) t)

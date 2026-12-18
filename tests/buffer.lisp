@@ -32,6 +32,13 @@
     (let ((*browser* nil))
       (assert-false (nyxt::buffer-get (id page))))))
 
+(define-test apply-status-container-allows-missing-buffers ()
+  (let* ((*browser* (make-instance 'browser))
+         (window (make-instance 'window :buffer (make-instance 'web-buffer))))
+    (setf (slot-value window 'status-buffer) nil
+          (slot-value window 'message-buffer) nil)
+    (assert-equal nil (nyxt::apply-status-container window))))
+
 (define-test tab-label-prefers-title ()
   "The status tab label is the title, or the domain/display text when empty."
   (let* ((*browser* (make-instance 'browser))
