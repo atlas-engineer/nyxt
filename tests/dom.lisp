@@ -18,7 +18,7 @@
             'string
             "{\"name\":\"HTML\",\"children\":[{\"name\":\"BODY\",\"children\":["
             "{\"name\":\"DIV\",\"attributes\":{\"class\":\"x\"}},"
-            "{\"name\":\"DIV\"}]}]}"))
+            "{\"name\":\"div\"}]}]}"))
          (root (nyxt/dom:named-json-parse json))
          (divs (clss:select "div" root)))
     (assert-equal 2 (length divs))
