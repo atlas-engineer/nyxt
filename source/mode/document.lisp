@@ -721,7 +721,31 @@ This is the heading the outline marks."
                   (ps:chain element nyxt-resize-observer (disconnect)))
                 (ps:chain element (remove)))))
           (ps:dolist (handle (nyxt/ps:qsa document ".nyxt-frame-handle"))
-            (ps:chain handle (remove))))
+            (ps:chain handle (remove)))
+          (ps:let ((origin (nyxt/ps:qs document "#nyxt-frame-origin")))
+            (when origin
+              (ps:chain origin (remove)))))
+        (defun frame-paint-origin ()
+          "Client position of the selection box's CSS origin.
+pageX starts inside the safe-area border. In quirks mode the absolute box
+is positioned from the initial containing block, which is the window."
+          (ps:let ((probe (nyxt/ps:qs document "#nyxt-frame-origin")))
+            (unless probe
+              (setf probe (ps:chain document (create-element "div")))
+              (setf (ps:@ probe id) "nyxt-frame-origin"
+                    (ps:@ probe style position) "absolute"
+                    (ps:@ probe style left) "0"
+                    (ps:@ probe style top) "0"
+                    (ps:@ probe style width) "0"
+                    (ps:@ probe style height) "0"
+                    (ps:@ probe style margin) "0"
+                    (ps:@ probe style pointer-events) "none")
+              (ps:chain document body (append-child probe)))
+            (ps:chain probe (get-bounding-client-rect))))
+        (defun page-to-css (page-x page-y)
+          (ps:let ((origin (frame-paint-origin)))
+            (ps:create left (- page-x (ps:@ window |pageXOffset|) (ps:@ origin left))
+                       top (- page-y (ps:@ window |pageYOffset|) (ps:@ origin top)))))
         (defun add-overlay ()
           (ps:let ((element (ps:chain document (create-element "div"))))
             (add-style (ps:lisp overlay-style))
@@ -770,17 +794,19 @@ This is the heading the outline marks."
                                   (list "sw" x1 y2)
                                   (list "w" x1 my))))
             (dolist (point points)
-              (ps:let ((handle (nyxt/ps:qs document (+ "#nyxt-frame-" (elt point 0)))))
-                (setf (ps:@ handle style left) (+ (elt point 1) "px"))
-                (setf (ps:@ handle style top) (+ (elt point 2) "px"))
+              (ps:let* ((handle (nyxt/ps:qs document (+ "#nyxt-frame-" (elt point 0))))
+                        (css (page-to-css (elt point 1) (elt point 2))))
+                (setf (ps:@ handle style left) (+ (ps:@ css left) "px"))
+                (setf (ps:@ handle style top) (+ (ps:@ css top) "px"))
                 (setf (ps:@ handle style display) show)))))
         (defun update-selection-rectangle ()
           (normalize)
           (ps:let ((frame (frame-box))
                    (element (nyxt/ps:qs document "#nyxt-rectangle-selection")))
             (when element
-              (setf (ps:@ element style left) (+ (ps:@ frame x1) "px"))
-              (setf (ps:@ element style top) (+ (ps:@ frame y1) "px"))
+              (ps:let ((css (page-to-css (ps:@ frame x1) (ps:@ frame y1))))
+                (setf (ps:@ element style left) (+ (ps:@ css left) "px"))
+                (setf (ps:@ element style top) (+ (ps:@ css top) "px")))
               (setf (ps:@ element style width)
                     (+ (- (ps:@ frame x2) (ps:@ frame x1)) "px"))
               (setf (ps:@ element style height)
@@ -1000,6 +1026,9 @@ This is the heading the outline marks."
         (ps:chain overlay (remove))))
     (ps:dolist (handle (nyxt/ps:qsa document ".nyxt-frame-handle"))
       (ps:chain handle (remove)))
+    (ps:let ((origin (nyxt/ps:qs document "#nyxt-frame-origin")))
+      (when origin
+        (ps:chain origin (remove))))
     (setf (ps:@ window nyxt-frame-selection) nil)))
 
 (defun frame-source-selection (buffer)
