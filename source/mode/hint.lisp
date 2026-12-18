@@ -760,45 +760,46 @@ those elements to the prompt."
 (define-parenscript highlight-current-hint (buffer &key element scroll)
   "Accent the hint for the ELEMENT to be distinguishable from other hints.
 If SCROLL (default to NIL), scroll the hint into view."
-  (let* ((shadow (ps:@ (nyxt/ps:qs document "#nyxt-hints") shadow-root))
-         (%element (nyxt/ps:qs shadow
-                               (ps:lisp (str:concat "#nyxt-hint-" (identifier element))))))
-    (when %element
-      (unless (ps:chain %element class-list (contains "nyxt-current-hint"))
-        ;; There should be, at most, a unique element with the
-        ;; "nyxt-current-hint" class.
-        ;; querySelectAll, unlike querySelect, handles the case when none are
-        ;; found.
-        (ps:dolist (current-hint (nyxt/ps:qsa shadow ".nyxt-current-hint"))
-          (ps:chain current-hint class-list (remove "nyxt-current-hint"))))
-      (ps:chain %element class-list (add "nyxt-current-hint"))
-      (when (ps:lisp scroll)
-        ;; Scroll the link, not the badge. Off-screen badges are hidden and
-        ;; live in the fixed overlay, so scrolling the badge would not move
-        ;; the page.
-        (ps:chain (or (ps:@ %element nyxt-element) %element)
-                  (scroll-into-view (ps:create block "center")))))))
+  (let ((host (nyxt/ps:qs-id document "nyxt-hints")))
+    (when (and host (ps:@ host shadow-root))
+      (let* ((shadow (ps:@ host shadow-root))
+             (%element (nyxt/ps:qs shadow
+                                   (ps:lisp (str:concat "#nyxt-hint-" (identifier element))))))
+        (when %element
+          (unless (ps:chain %element class-list (contains "nyxt-current-hint"))
+            (ps:dolist (current-hint (nyxt/ps:qsa shadow ".nyxt-current-hint"))
+              (ps:chain current-hint class-list (remove "nyxt-current-hint"))))
+          (ps:chain %element class-list (add "nyxt-current-hint"))
+          (when (ps:lisp scroll)
+            (ps:chain (or (ps:@ %element nyxt-element) %element)
+                      (scroll-into-view (ps:create block "center")))))))))
 
 (define-parenscript-async set-hint-visibility (buffer hint state)
   "Set visibility STATE of HINT element.
 
 Consult https://developer.mozilla.org/en-US/docs/Web/CSS/visibility."
-  (let* ((shadow (ps:@ (nyxt/ps:qs document "#nyxt-hints") shadow-root))
-         (el (nyxt/ps:qs shadow (ps:lisp (str:concat "#nyxt-hint-" (identifier hint))))))
-    (when el (setf (ps:@ el style "visibility") (ps:lisp state)))))
+  (let ((host (nyxt/ps:qs-id document "nyxt-hints")))
+    (when (and host (ps:@ host shadow-root))
+      (let* ((shadow (ps:@ host shadow-root))
+             (el (nyxt/ps:qs shadow
+                             (ps:lisp (str:concat "#nyxt-hint-" (identifier hint))))))
+        (when el (setf (ps:@ el style "visibility") (ps:lisp state)))))))
 
 (define-parenscript-async dim-hint-prefix (buffer hint prefix-length)
   "Dim the first PREFIX-LENGTH characters of HINT element.
 The badge itself stays opaque so the remaining characters stay readable."
-  (let* ((shadow (ps:@ (nyxt/ps:qs document "#nyxt-hints") shadow-root))
-         (el (nyxt/ps:qs shadow (ps:lisp (str:concat "#nyxt-hint-" (identifier hint))))))
-    (when el
-      (let ((spans (ps:chain el (query-selector-all "span"))))
-        (loop for index from 0 below (ps:@ spans length)
-              for span = (aref spans index)
-              do (if (< index (ps:lisp prefix-length))
-                     (ps:chain span class-list (add "nyxt-match-hint"))
-                     (ps:chain span class-list (remove "nyxt-match-hint"))))))))
+  (let ((host (nyxt/ps:qs-id document "nyxt-hints")))
+    (when (and host (ps:@ host shadow-root))
+      (let* ((shadow (ps:@ host shadow-root))
+             (el (nyxt/ps:qs shadow
+                             (ps:lisp (str:concat "#nyxt-hint-" (identifier hint))))))
+        (when el
+          (let ((spans (ps:chain el (query-selector-all "span"))))
+            (loop for index from 0 below (ps:@ spans length)
+                  for span = (aref spans index)
+                  do (if (< index (ps:lisp prefix-length))
+                         (ps:chain span class-list (add "nyxt-match-hint"))
+                         (ps:chain span class-list (remove "nyxt-match-hint"))))))))))
 
 (defvar *hint-follow-lock* (bt:make-lock "hint-follow"))
 (defvar *hint-follow-input* (tg:make-weak-hash-table :test 'eq :weakness :key)
@@ -924,11 +925,15 @@ A finished hint such as \"ap\" may be the start of a longer query such as
                   (let ((%marks (mapcar (lambda (mark) (str:concat "#nyxt-hint-" (identifier mark)))
                                         marks)))
                     (ps-eval :buffer buffer
-                      (let ((shadow (ps:@ (nyxt/ps:qs document "#nyxt-hints") shadow-root)))
-                        (dolist (marked (nyxt/ps:qsa shadow ".nyxt-mark-hint"))
-                          (ps:chain marked class-list (remove "nyxt-mark-hint")))
-                        (dolist (mark (ps:lisp (list 'quote %marks)))
-                          (ps:chain (nyxt/ps:qs shadow mark) class-list (add "nyxt-mark-hint"))))))))
+                      (let ((host (nyxt/ps:qs-id document "nyxt-hints")))
+                        (when (and host (ps:@ host shadow-root))
+                          (let ((shadow (ps:@ host shadow-root)))
+                            (dolist (marked (nyxt/ps:qsa shadow ".nyxt-mark-hint"))
+                              (ps:chain marked class-list (remove "nyxt-mark-hint")))
+                            (dolist (mark (ps:lisp (list 'quote %marks)))
+                              (let ((element (nyxt/ps:qs shadow mark)))
+                                (when element
+                                  (ps:chain element class-list (add "nyxt-mark-hint"))))))))))))
           (slot-value source 'prompter:actions-on-return)
           (list 'identity
                 (lambda-command click* (elements)
