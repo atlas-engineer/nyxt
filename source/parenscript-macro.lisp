@@ -62,8 +62,11 @@ at least one."
       ((or (string= tag-name "INPUT") (string= tag-name "TEXTAREA"))
        (list (chain element selection-start) (chain element selection-end)))
       ((chain element is-content-editable)
-       (let ((range (chain window (get-selection) (get-range-at 0))))
-         (list (@ range start-offset) (@ range end-offset)))))))
+       (let ((selection (chain window (get-selection))))
+         (unless (@ selection range-count)
+           (chain selection (collapse element (@ element child-nodes length))))
+         (let ((range (chain selection (get-range-at 0))))
+           (list (@ range start-offset) (@ range end-offset))))))))
 
 (export-always 'set-caret)
 (defpsmacro set-caret (element &optional (start 0) end)
@@ -117,7 +120,8 @@ at least one."
 (defpsmacro insert-at (tag input-text)
   "Insert text at a tag."
   `(let* ((element ,tag)
-          (caret (get-caret))
+          (focused (= (active-element document) element))
+          (caret (if focused (get-caret) (list 0 0)))
           (origin (@ caret 0))
           (end (or (@ caret 1) origin))
           (tag-name (chain element tag-name)))
@@ -131,7 +135,7 @@ at least one."
                         (substring end (chain element value length)))))
         (set-caret element (+ origin (chain ,input-text length))))
        ((chain element is-content-editable)
-        (unless (chain document (exec-command "insertText" f ,input-text))
+        (unless (and focused (chain document (exec-command "insertText" f ,input-text)))
           (setf (chain element inner-text)
                 (+ (chain element inner-text (substring 0 origin))
                    ,input-text
