@@ -105,7 +105,7 @@ at least one."
                      (lh (if (is-nan lh-raw)
                              (* (parse-float (chain style "font-size")) 1.2)
                              lh-raw))
-                     (caret-y (* (chain (chain text (split "\\n")) length)
+                     (caret-y (* (chain (chain text (split #\Newline)) length)
                                  lh))
                      (top (chain element scroll-top))
                      (bottom (+ top (chain element client-height))))
