@@ -293,16 +293,23 @@ This is the expanded `download-directory'."
       (setf path (xdg-download-dir)))
     (ensure-directories-exist (uiop:ensure-directory-pathname path))))
 
-(defun cef-mailto-decider (url document-url resource-type)
-  "Forward `mailto:' navigations to the configured opener and block them.
+(defun make-cef-mailto-decider (&optional next-decider)
+  "Return a CEF request decider for `mailto:' navigations.
+Mailto navigations are forwarded to the configured opener and then blocked.
 The CEF request decider has no buffer identity, so this is global
-\(issue #3590); GTK instead intercepts via `request-resource-hook'."
-  (declare (ignore document-url resource-type))
-  (when (and (stringp url) (str:starts-with-p "mailto:" (string-downcase url)))
-    (if *open-program*
-        (uiop:launch-program (list *open-program* url))
-        (echo-warning "No program configured to open mailto: links."))
-    t))
+\(issue #3590); GTK instead intercepts via `request-resource-hook'.
+When NEXT-DECIDER is non-nil, non-mailto requests are delegated to it."
+  (lambda (url document-url resource-type)
+    (if (and (stringp url)
+             (str:starts-with-p "mailto:" (string-downcase url)))
+        (progn
+          (if *open-program*
+              (uiop:launch-program (list *open-program* url))
+              (echo-warning "No program configured for mailto: links."))
+          (values t "" ""))
+        (if next-decider
+            (funcall* next-decider url document-url resource-type)
+            (values nil "" "")))))
 
 (defun cleanup-isolated-view-caches (interface)
   "Remove leftover isolated `view-*' profile directories under INTERFACE's cache."
@@ -368,7 +375,7 @@ The CEF request decider has no buffer identity, so this is global
     (when-let ((color (canvas-color browser)))
       (when (plusp color)
         (cef:set-default-background-color color)))
-    (setf cef::*request-decider* #'cef-mailto-decider)
+    (setf cef::*request-decider* (make-cef-mailto-decider))
     (when (proxy-server browser)
       (setf (cef:launch-options interface)
             (append (cef:launch-options interface)
@@ -379,7 +386,11 @@ The CEF request decider has no buffer identity, so this is global
         (cef:launch interface))
     (flet ((finish-startup ()
              (when (adblocking-enabled-p browser)
-               (cef:default-block (make-instance 'cef:adblocker)))
+               (cef:default-block (make-instance 'cef:adblocker))
+               ;; `cef:default-block' installs the adblocker decider; wrap it
+               ;; so `mailto:' links are still handled.
+               (setf cef::*request-decider*
+                     (make-cef-mailto-decider cef::*request-decider*)))
              (maphash (lambda (scheme-name callbacks)
                         (ffi-register-custom-scheme
                          (make-instance 'scheme
