@@ -24,7 +24,7 @@ root=$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)
 cd "$root"
 
 CEF_VERSION="${CEF_VERSION:-150.0.22+gc1a097e+chromium-150.0.7871.256}"
-CEF_SHA1="${CEF_SHA1:-e98df2e59fa26e42ddaf181f15e9b6a3c4d4341e}"
+CEF_SHA1="${CEF_SHA1:-09b02cff3694095ab807cbb454fc919b078cd2eb}"
 jobs=$(nproc 2>/dev/null || echo 2)
 export CMAKE_BUILD_PARALLEL_LEVEL="$jobs"
 
