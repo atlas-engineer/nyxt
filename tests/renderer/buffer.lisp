@@ -43,6 +43,18 @@
                      "document.pdf"
                      (quri:uri "https://example.com/download?id=1")
                      "   "))
+    ;; Windows reserved device names are prefixed.
+    (assert-string= "_CON.pdf"
+                    (nyxt/renderer/gtk::maybe-fix-pdfjs-filename
+                     "document.pdf"
+                     (quri:uri "https://example.com/download?id=1")
+                     "CON"))
+    ;; Trailing dots and spaces are removed.
+    (assert-string= "Report.pdf"
+                    (nyxt/renderer/gtk::maybe-fix-pdfjs-filename
+                     "document.pdf"
+                     (quri:uri "https://example.com/download?id=1")
+                     "Report. "))
     ;; Non-suspicious names are left alone.
     (assert-string=
      "other.txt" (fix "other.txt" "https://example.com/paper.pdf"))))

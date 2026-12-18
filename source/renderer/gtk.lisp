@@ -2388,19 +2388,33 @@ WebKit's filter language accepts a restricted regular expression."
 (sera:-> safe-pdf-name ((maybe string)) (values (maybe string) &optional))
 (defun safe-pdf-name (name)
   "Return NAME usable as a PDF file name, or NIL.
-Path separators and control characters are replaced with spaces."
+Path separators and control characters are replaced with spaces; Windows
+reserved device names are prefixed with an underscore."
   (when (stringp name)
-    (let ((clean
-            (str:trim
-             (map 'string
-                  (lambda (char)
-                    (cond ((or (< (char-code char) 32)
-                               (= (char-code char) 127))
-                           #\Space)
-                          ((find char "/\\:*?\"<>|")
-                           #\Space)
-                          (t char)))
-                  (subseq name 0 (min (length name) 120))))))
+    (let* ((clean
+             (string-right-trim
+              ". "
+              (str:trim
+               (map 'string
+                    (lambda (char)
+                      (cond ((or (< (char-code char) 32)
+                                 (= (char-code char) 127))
+                             #\Space)
+                            ((find char "/\\:*?\"<>|")
+                             #\Space)
+                            (t char)))
+                    (subseq name 0 (min (length name) 120))))))
+           (base (subseq clean
+                         0
+                         (or (position #\. clean) (length clean)))))
+      (when (member (string-upcase base)
+                    '("CON" "PRN" "AUX" "NUL"
+                      "COM1" "COM2" "COM3" "COM4" "COM5"
+                      "COM6" "COM7" "COM8" "COM9"
+                      "LPT1" "LPT2" "LPT3" "LPT4" "LPT5"
+                      "LPT6" "LPT7" "LPT8" "LPT9")
+                    :test #'string=)
+        (setf clean (str:concat "_" clean)))
       (unless (uiop:emptyp clean)
         (str:concat clean ".pdf")))))
 
