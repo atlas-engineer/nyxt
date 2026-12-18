@@ -3,9 +3,11 @@
 
 (in-package nyxt/benchmarks)
 
-(define-benchmark measure-score-suggestion-docstring ()
+(export-always 'measure-score-suggestion-docstring)
+(defun measure-score-suggestion-docstring (&key (samples 100))
   "Measure the time needed to match against all Nyxt command docstrings.
-Inputs are random character sequences taken from the docstrings."
+Inputs are random character sequences taken from the docstrings.
+SAMPLES is the number of repetitions timed by `with-timing'."
   (let* ((suggestions (loop for command in nyxt::*command-list*
                             unless (uiop:emptyp (documentation command 'function))
                               collect (documentation command 'function)))
@@ -17,8 +19,8 @@ Inputs are random character sequences taken from the docstrings."
                                       suggestion))
                          suggestions))
          (sum 0.0))
-    (loop repeat 10
-          do (with-benchmark-sampling
-               (dolist (input inputs)
-                 (dolist (suggestion suggestions)
-                   (incf sum (prompter::score-suggestion-string input suggestion))))))))
+    (with-timing (samples)
+      (dolist (input inputs)
+        (dolist (suggestion suggestions)
+          (incf sum (prompter::score-suggestion-string input suggestion)))))
+    sum))

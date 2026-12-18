@@ -16,20 +16,48 @@ so invoke on a separate thread when possible."
         (uiop:run-program `(,@cmd ,(uiop:native-namestring p))))
       (unless read-only (uiop:read-file-string p)))))
 
-;; BUG: Fails when the input field loses its focus, e.g the DuckDuckGo search
-;; bar.  A possible solution is to keep track of the last focused element for
-;; each buffer.
-(define-parenscript select-input-field (buffer)
-  (let ((active-element (nyxt/ps:active-element document)))
-    (when (nyxt/ps:element-editable-p active-element)
-      (ps:chain active-element (select)))))
-
 (define-command-global edit-with-external-editor (buffer)
   "Edit the current input field using `external-editor-program'."
   (run-thread "external editor"
-    (select-input-field buffer)
-    (ffi-buffer-paste buffer
-                      (%edit-with-external-editor (ffi-buffer-copy buffer)))))
+    ;; The external editor takes focus away from the page, so tag the
+    ;; element to edit and refocus it afterwards instead of relying on
+    ;; `ffi-buffer-paste' into the then-unfocused field (issue #1350).
+    ;; A private attribute is used rather than the Nyxt identifier:
+    ;; the latter is only assigned when the document model is updated,
+    ;; which is not guaranteed for elements added by page scripts.
+    (when (ps-eval :buffer buffer
+            (let ((element (nyxt/ps:active-element document)))
+              (when (nyxt/ps:element-editable-p element)
+                (ps:chain element (select))
+                (ps:chain element
+                          (set-attribute "nyxt-external-editor-target" "1"))
+                t)))
+      (let ((content nil))
+        (unwind-protect
+             (setf content
+                   (%edit-with-external-editor (ffi-buffer-copy buffer)))
+          ;; Always clear the target marker, even when the editor cancels or
+          ;; signals an error; insert the content only when editing succeeded.
+          (if content
+              (ps-eval :async t :buffer buffer
+                (let ((element
+                        (nyxt/ps:qs document
+                                    "[nyxt-external-editor-target]")))
+                  (when element
+                    (ps:chain element
+                              (remove-attribute
+                               "nyxt-external-editor-target"))
+                    (ps:chain element (focus))
+                    (ps:chain element (select))
+                    (nyxt/ps:insert-at element (ps:lisp content)))))
+              (ps-eval :async t :buffer buffer
+                (let ((element
+                        (nyxt/ps:qs document
+                                    "[nyxt-external-editor-target]")))
+                  (when element
+                    (ps:chain element
+                              (remove-attribute
+                               "nyxt-external-editor-target")))))))))))
 
 ;; Should belong to user-files.lisp but the define-command-global macro is
 ;; defined later.

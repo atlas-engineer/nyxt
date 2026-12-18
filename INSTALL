@@ -23,3 +23,18 @@ fetched in another way.
 
 The static documentation is particularly useful when it can't be consulted from
 Nyxt itself (where it is dynamically generated at runtime).
+
+Troubleshooting source builds:
+
+- If compilation fails with a missing symbol in cl-cef (for example
+  POST-BYTES), or your build log mentions paths from a different Nyxt checkout,
+  the ASDF compilation cache and/or ./ocicl tree is stale (shared between
+  checkouts or versions). Remove ./ocicl and ~/.cache/common-lisp, then
+  rebuild. This also applies after switching between a git clone and a
+  release tarball in the same parent directory.
+- CEF_ROOT must point to an unpacked CEF binary distribution for the host OS
+  (for example a *_linux64_minimal directory on Linux), not to a windows64
+  package and not to the cl-cef sources. `make` builds libcl-cef against it.
+- `ocicl update` failing with "No trusted root certificates available"
+  (UNKNOWN-CA) is an upstream Ocicl issue (ocicl/ocicl#208); point
+  SSL_CERT_FILE at your system CA bundle.

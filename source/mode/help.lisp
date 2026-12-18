@@ -13,7 +13,10 @@ provide convenient navigation keybindings.  For instance, \"s\" becomes bound
 `nyxt/mode/search-buffer:search-buffer'."
   ((keyscheme-map
     (define-keyscheme-map "help-mode" ()
-      keyscheme:default
+      ;; CUA-only: Emacs and vi users have their own navigation keys and
+      ;; should not have these single-letter bindings imposed on them
+      ;; (issue #2956).
+      keyscheme:cua
       (list
        "q" 'delete-current-buffer
        "n" 'nyxt/mode/document:scroll-down

@@ -389,6 +389,28 @@ Setf-able."))
 (define-ffi-generic ffi-buffer-download (buffer url)
   (:documentation "Download URL using the BUFFER web view."))
 
+(define-ffi-generic ffi-buffer-spell-checking-enabled-p (buffer)
+  (:setter-p t)
+  (:documentation "Return non-nil when the renderer spell-checks BUFFER
+\(the red squiggles). Setf-able. Engines without a spell-check setting
+\(CEF) leave this a no-op."))
+
+(define-ffi-generic ffi-download-directory (buffer)
+  (:method ((buffer context-buffer))
+    (files:expand (download-directory buffer)))
+  (:documentation "Return BUFFER's expanded download directory."))
+
+(define-ffi-generic ffi-set-download-directory (buffer directory)
+  (:method ((buffer context-buffer) directory)
+    (let ((pathname (uiop:ensure-directory-pathname directory)))
+      (setf (download-directory buffer)
+            (make-instance 'download-directory
+                           :base-path pathname))
+      pathname))
+  (:documentation "Set BUFFER's download directory to DIRECTORY.
+Renderers may apply this globally to subsequent downloads (CEF keeps a
+single browser-wide download directory)."))
+
 (define-ffi-generic ffi-buffer-zoom-ratio (buffer)
   (:method ((buffer t))
     (ps-eval :buffer buffer (ps:chain document body style zoom)))
@@ -414,9 +436,11 @@ Setf-able."))
         ()
         (ps:chain document document-element |innerHTML| length)))
       (let ((slice-size 10000))
-        (reduce #'str:concat
-                (loop for i from 0 to (truncate (get-html-length)) by slice-size
-                      collect (get-html i (+ i slice-size)))))))
+        ;; Linear concatenation: `reduce #'str:concat' over the slices is
+        ;; quadratic in the document size.
+        (with-output-to-string (output)
+          (loop for i from 0 to (truncate (get-html-length)) by slice-size
+                do (write-string (get-html i (+ i slice-size)) output))))))
   (:documentation "Return the BUFFER raw HTML as a string."))
 
 (define-ffi-generic ffi-within-renderer-thread (thunk)

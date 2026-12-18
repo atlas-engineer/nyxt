@@ -267,10 +267,7 @@
                (:file "prompter"))
   :perform (test-op (op c)
                     (eval-input
-                     "(nasdf:print-benchmark
-                       (alexandria:hash-table-alist
-                        (benchmark:run-package-benchmarks :package :nyxt/benchmarks
-                                                          :verbose t)))")))
+                     "(nyxt/benchmarks:measure-score-suggestion-docstring)")))
 
 (defsystem "nyxt/documentation"
   :depends-on (nyxt)

@@ -238,17 +238,32 @@ Helper bundles are named after the nyxt executable."
                                 (alex:clamp (float (second channels) 1.0) 0.0 1.0)
                                 (alex:clamp (float (third channels) 1.0) 0.0 1.0)))))))))
 
+(defvar *css-color-cache* (make-hash-table :test #'equal)
+  "Memoized `css-color-argb' results, keyed by the CSS color string.
+The same handful of theme colors is parsed for every view created.
+The cache is cleared when it grows past 1024 entries.")
+
 (-> css-color-argb (string) (unsigned-byte 32))
 (defun css-color-argb (color)
   "Return COLOR as an opaque ARGB integer, or 0 when COLOR cannot be read."
-  (let ((rgb (or (ignore-errors (cl-colors-ng:as-rgb color))
-                 (parse-srgb-color color))))
-    (if rgb
-        (logior #xff000000
-                (ash (round (* 255 (cl-colors-ng:rgb-red rgb))) 16)
-                (ash (round (* 255 (cl-colors-ng:rgb-green rgb))) 8)
-                (round (* 255 (cl-colors-ng:rgb-blue rgb))))
-        0)))
+  (sera:synchronized (*css-color-cache*)
+    (or (gethash color *css-color-cache*)
+        (progn
+          (when (> (hash-table-count *css-color-cache*) 1024)
+            (clrhash *css-color-cache*))
+          (setf (gethash color *css-color-cache*)
+                (let ((rgb (or (ignore-errors (cl-colors-ng:as-rgb color))
+                               (parse-srgb-color color))))
+                  (if rgb
+                      (logior #xff000000
+                              (ash (round
+                                    (* 255 (cl-colors-ng:rgb-red rgb)))
+                                   16)
+                              (ash (round
+                                    (* 255 (cl-colors-ng:rgb-green rgb)))
+                                   8)
+                              (round (* 255 (cl-colors-ng:rgb-blue rgb))))
+                      0)))))))
 
 (-> css-color-argb-alpha (string real) (unsigned-byte 32))
 (defun css-color-argb-alpha (color alpha)
@@ -286,6 +301,24 @@ This is the expanded `download-directory'."
     (when (files:nil-pathname-p path)
       (setf path (xdg-download-dir)))
     (ensure-directories-exist (uiop:ensure-directory-pathname path))))
+
+(defun make-cef-mailto-decider (&optional next-decider)
+  "Return a CEF request decider for `mailto:' navigations.
+Mailto navigations are forwarded to the configured opener and then blocked.
+The CEF request decider has no buffer identity, so this is global
+\(issue #3590); GTK instead intercepts via `request-resource-hook'.
+When NEXT-DECIDER is non-nil, non-mailto requests are delegated to it."
+  (lambda (url document-url resource-type)
+    (if (and (stringp url)
+             (str:starts-with-p "mailto:" (string-downcase url)))
+        (progn
+          (if *open-program*
+              (uiop:launch-program (list *open-program* url))
+              (echo-warning "No program configured for mailto: links."))
+          (values t "" ""))
+        (if next-decider
+            (funcall* next-decider url document-url resource-type)
+            (values nil "" "")))))
 
 (defun cleanup-isolated-view-caches (interface)
   "Remove leftover isolated `view-*' profile directories under INTERFACE's cache."
@@ -351,12 +384,22 @@ This is the expanded `download-directory'."
     (when-let ((color (canvas-color browser)))
       (when (plusp color)
         (cef:set-default-background-color color)))
+    (setf cef::*request-decider* (make-cef-mailto-decider))
+    (when (proxy-server browser)
+      (setf (cef:launch-options interface)
+            (append (cef:launch-options interface)
+                    (list (format nil "--proxy-server=~a"
+                                  (proxy-server browser))))))
     (if nyxt::*run-from-repl-p*
         (cef:launch-in-background interface)
         (cef:launch interface))
     (flet ((finish-startup ()
              (when (adblocking-enabled-p browser)
-               (cef:default-block (make-instance 'cef:adblocker)))
+               (cef:default-block (make-instance 'cef:adblocker))
+               ;; `cef:default-block' installs the adblocker decider; wrap it
+               ;; so `mailto:' links are still handled.
+               (setf cef::*request-decider*
+                     (make-cef-mailto-decider cef::*request-decider*)))
              (maphash (lambda (scheme-name callbacks)
                         (ffi-register-custom-scheme
                          (make-instance 'scheme
@@ -1096,6 +1139,18 @@ A strict-mode evaluation throws if that assignment is the first use of the name.
 (defmethod ffi-buffer-download ((buffer cef-buffer) url)
   (with-web-contents (contents buffer)
     (cef:download-url contents url)))
+
+(defmethod ffi-set-download-directory ((buffer cef-buffer) directory)
+  (let ((native-path (uiop:native-namestring
+                      (uiop:ensure-directory-pathname directory))))
+    (setf (cef:download-directory cef:*interface*) native-path)
+    ;; Runtime refresh of the engine-side directory. The cl-cef setter is
+    ;; not exported, hence the double colon; ignore failures on engines
+    ;; where it cannot take effect after initialization.
+    (ffi-within-renderer-thread
+     (lambda ()
+       (ignore-errors (cef::cl-cef-set-download-directory native-path)))))
+  (call-next-method))
 
 (defmethod ffi-buffer-add-user-style ((buffer cef-buffer) (style cef-user-style))
   (with-web-contents (contents buffer)

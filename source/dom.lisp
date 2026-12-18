@@ -146,6 +146,23 @@ The most useful functions are:
     (when root
       (ps:chain -j-s-o-n (stringify (process-element root))))))
 
+(defvar *tag-name-cache* (make-hash-table :test #'equal)
+  "Memoized lowercased tag names.
+A page repeats a handful of tag names thousands of times, so downcasing
+on every element is avoidable allocation.")
+
+(-> intern-tag-name (string) string)
+(defun intern-tag-name (name)
+  "Return NAME lowercased, reusing the cached string when possible."
+  (sera:synchronized (*tag-name-cache*)
+    (or (gethash name *tag-name-cache*)
+        (let* ((downcased (str:downcase name))
+               (canonical (or (gethash downcased *tag-name-cache*)
+                              (setf (gethash downcased *tag-name-cache*)
+                                    downcased))))
+          (setf (gethash name *tag-name-cache*) canonical)
+          canonical))))
+
 (export-always 'named-json-parse)
 (-> named-json-parse (string) (values (or plump-dom:root null) &optional))
 (defun named-json-parse (json)
@@ -169,7 +186,9 @@ JSON should have the format like what `get-document-body-json' produces:
                               (plump:make-cdata parent :text (or (j:get "text" json) "")))
                              ((string-equal name "#comment")
                               (plump:make-comment parent (or (j:get "text" json) "")))
-                             (t (plump:make-element parent (str:downcase name))))))
+                             (t
+                              (plump:make-element parent
+                                                  (intern-tag-name name))))))
                      (when (typep element 'plump:nesting-node)
                        (let* ((raw-children (j:get "children" json))
                               (children (if (stringp raw-children)
