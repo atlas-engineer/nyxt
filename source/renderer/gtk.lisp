@@ -416,7 +416,8 @@ EPHEMERAL-P keeps cookies and site data in memory."
                        (make-instance 'webkit-website-data-manager))))
          (cookie-manager (webkit:webkit-web-context-get-cookie-manager context))
          (gtk-extensions-path (files:expand (make-instance 'gtk-extensions-directory))))
-    (webkit:webkit-web-context-set-spell-checking-enabled context t)
+    ;; Spell checking is opt-in via `spell-check-mode'; the mode enables the
+    ;; shared web context while at least one buffer wants it.
     (when-let ((proxy (and *browser* (proxy-server *browser*))))
       (webkit:webkit-web-context-set-network-proxy-settings
        context :webkit-network-proxy-mode-custom
@@ -2207,6 +2208,21 @@ non-null pointer."
 (define-ffi-settings-accessor media-enabled-p webkit:webkit-settings-enable-media)
 (define-ffi-settings-accessor auto-load-image-enabled-p webkit:webkit-settings-auto-load-images)
 
+(defvar *spell-checking-buffers* (make-hash-table :test #'eq :weakness :key)
+  "Weak map from buffers to the web context they enabled spell checking on.
+WebKit exposes spell checking per web context, which several buffers can
+share; keep the context enabled while a live buffer wants it.")
+
+(defun context-spell-checking-enabled-p (context)
+  "Return non-nil when a buffer using CONTEXT enabled spell checking."
+  (let ((enabled-p nil))
+    (maphash (lambda (buffer buffer-context)
+               (declare (ignore buffer))
+               (when (eq buffer-context context)
+                 (setf enabled-p t)))
+             *spell-checking-buffers*)
+    enabled-p))
+
 (define-ffi-method ffi-buffer-spell-checking-enabled-p ((buffer gtk-buffer))
   (when-let ((view (gtk-object buffer)))
     (webkit:webkit-web-context-get-spell-checking-enabled
@@ -2214,8 +2230,13 @@ non-null pointer."
 (define-ffi-method (setf ffi-buffer-spell-checking-enabled-p)
     (value (buffer gtk-buffer))
   (when-let ((view (gtk-object buffer)))
-    (webkit:webkit-web-context-set-spell-checking-enabled
-     (webkit:webkit-web-view-web-context view) value))
+    (let ((context (webkit:webkit-web-view-web-context view)))
+      (sera:synchronized (*spell-checking-buffers*)
+        (if value
+            (setf (gethash buffer *spell-checking-buffers*) context)
+            (remhash buffer *spell-checking-buffers*))
+        (webkit:webkit-web-context-set-spell-checking-enabled
+         context (context-spell-checking-enabled-p context)))))
   value)
 
 (defmethod ffi-buffer-blocked-hosts ((buffer gtk-buffer))
