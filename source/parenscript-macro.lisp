@@ -156,7 +156,8 @@ at least one."
         ;; Fall back to splicing only when the browser refuses it.
         ;; TODO: Implement caret movement for the fallback, as in
         ;; https://stackoverflow.com/questions/6249095/how-to-set-the-caret-cursor-position-in-a-contenteditable-element-div
-        (unless (chain document (exec-command "insertText" f ,input-text))
+        (unless (and (= (active-element document) element)
+                     (chain document (exec-command "insertText" f ,input-text)))
           (setf (chain element inner-text)
                 (+ (chain element inner-text (substring 0 origin))
                    ,input-text
