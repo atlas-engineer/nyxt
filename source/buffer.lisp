@@ -660,7 +660,7 @@ It is an implementation detail and must not be set by the user.")
     :documentation "The step size for zooming in and out.")
    (initial-zoom-ratio
     nil
-    :type (or null float)
+    :type (maybe float)
     :documentation "Zoom ratio applied to BUFFER after its first page load
 finishes, when non-nil. NIL (the default) leaves the renderer default
 untouched. This is the user-facing knob; `zoom-ratio' itself remains an

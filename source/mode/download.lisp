@@ -449,10 +449,12 @@ The list element keeps a row it has already built."
                                     :enable-marks-p nil
                                     :allow-directories t))))
       (when directory
-        (ensure-directories-exist (uiop:ensure-directory-pathname directory))
-        (ffi-set-download-directory buffer directory)
-        (echo "Downloads will be saved to ~a."
-             (uiop:native-namestring (ffi-download-directory buffer)))))))
+        (let ((directory (uiop:ensure-directory-pathname directory)))
+          (ensure-directories-exist directory)
+          (ffi-set-download-directory buffer directory)
+          (echo "Downloads will be saved to ~a."
+                (uiop:native-namestring
+                 (ffi-download-directory buffer))))))))
 
 (define-command-global download-hint-url (buffer)
   "Prompt for element hints and download them."

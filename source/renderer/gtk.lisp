@@ -2364,7 +2364,7 @@ WebKit's filter language accepts a restricted regular expression."
 ;; https://stackoverflow.com/questions/47098206/pdf-js-downloading-as-document-pdf-instead-of-filename .
 ;; Here we restore the original file name from an URL if a suggested
 ;; file name looks suspicious.
-(sera:-> safe-pdf-name ((or string null)) (values (or string null) &optional))
+(sera:-> safe-pdf-name ((maybe string)) (values (maybe string) &optional))
 (defun safe-pdf-name (name)
   "Return NAME usable as a PDF file name, or NIL.
 Path separators and control characters are replaced with spaces."
@@ -2390,15 +2390,17 @@ Path separators and control characters are replaced with spaces."
   "Return a better file name than SUGGESTED-FILE-NAME for URL.
 PDF.js always suggests \"document.pdf\"; recover the name from the URL,
 else from FALLBACK-NAME (such as the page title)."
-  (let* ((path (and (quri:uri-p url) (quri:uri-path url)))
-         ;; URL paths arrive percent-encoded; save the decoded name.
-         (path (and (stringp path) (quri:url-decode path :lenient t)))
-         (type (and (stringp path) (ignore-errors (pathname-type path)))))
+  (let* ((url-path (and (quri:uri-p url) (quri:uri-path url)))
+         ;; URL paths arrive percent-encoded; decode the file name.
+         (decoded-url-path (and (stringp url-path)
+                                (quri:url-decode url-path :lenient t)))
+         (type (and (stringp decoded-url-path)
+                    (ignore-errors (pathname-type decoded-url-path)))))
     (if (string= suggested-file-name "document.pdf")
         (or (and (string-equal type "pdf")
                  (ignore-errors
                   (uiop:native-namestring
-                   (make-pathname :name (pathname-name path)
+                   (make-pathname :name (pathname-name decoded-url-path)
                                   :type "pdf"))))
             (safe-pdf-name fallback-name)
             suggested-file-name)

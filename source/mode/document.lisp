@@ -632,7 +632,7 @@ one document Y per heading."
                   (nthcdr 3 offsets)))
           (values headings offsets))))))
 
-(-> headings-with-current-first (list (or null cons)) list)
+(-> headings-with-current-first (list (maybe cons)) list)
 (defun headings-with-current-first (headings offsets)
   "Return HEADINGS with the current heading first.
 OFFSETS are the page metrics and heading positions from `get-headings'."

@@ -601,10 +601,13 @@ The header still names the panel from its title."))
 most of its native setters then receive unchanged values. Caching the
 last applied state lets it skip those redundant FFI calls.")
 
+(-> container-state (t t) t)
 (defun container-state (window key)
-  (rest (assoc key (gethash window *container-state*))))
+  "Return KEY's last applied state for WINDOW, or NIL."
+  (rest (assoc key (gethash window *container-state*) :test #'eq)))
 
 (defun (setf container-state) (value window key)
+  "Record VALUE as KEY's state for WINDOW and return VALUE."
   (let ((alist (gethash window *container-state*)))
     (setf (gethash window *container-state*)
           (acons key value (remove key alist :key #'first :test #'eq))))

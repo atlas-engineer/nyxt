@@ -402,10 +402,11 @@ Setf-able."))
 
 (define-ffi-generic ffi-set-download-directory (buffer directory)
   (:method ((buffer context-buffer) directory)
-    (setf (download-directory buffer)
-          (make-instance 'download-directory
-                         :base-path (uiop:ensure-directory-pathname directory)))
-    directory)
+    (let ((pathname (uiop:ensure-directory-pathname directory)))
+      (setf (download-directory buffer)
+            (make-instance 'download-directory
+                           :base-path pathname))
+      pathname))
   (:documentation "Set BUFFER's download directory to DIRECTORY.
 Renderers may apply this globally to subsequent downloads (CEF keeps a
 single browser-wide download directory)."))

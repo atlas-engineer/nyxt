@@ -151,6 +151,7 @@ The most useful functions are:
 A page repeats a handful of tag names thousands of times, so downcasing
 on every element is avoidable allocation.")
 
+(-> intern-tag-name (string) string)
 (defun intern-tag-name (name)
   "Return NAME lowercased, reusing the cached string when possible."
   (or (gethash name *tag-name-cache*)

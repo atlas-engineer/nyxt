@@ -606,19 +606,23 @@ requests."
         (if-let ((callback (sera:synchronized ((lisp-url-callbacks buffer))
                              (gethash request-id (lisp-url-callbacks buffer)))))
           (run-thread "lisp-url"
-            (handler-case
+            (block lisp-url-callback
+              (handler-bind ((prompt-buffer-canceled
+                               (lambda (_)
+                                 (declare (ignore _))
+                                 (log:debug "Prompt buffer interrupted")
+                                 (return-from lisp-url-callback))))
                 ;; One-argument callbacks receive the query alist; the
                 ;; historical zero-argument callbacks are unaffected.
                 (let* ((arglist (trivial-arguments:arglist callback))
-                       (required (when (listp arglist)
-                                   (loop for arg in arglist
-                                         until (member arg lambda-list-keywords)
-                                         count arg))))
+                       (required
+                         (when (listp arglist)
+                           (loop for arg in arglist
+                                 until (member arg lambda-list-keywords)
+                                 count arg))))
                   (if (eql 1 required)
-                      (funcall callback query)
-                      (funcall callback)))
-              (prompt-buffer-canceled ()
-                (log:debug "Prompt buffer interrupted"))))
+                      (funcall* callback query)
+                      (funcall* callback))))))
           (log:warn "Request ~a isn't bound to a callback in buffer ~a"
                     %url buffer))
         (values "{}" "application/json")))

@@ -933,7 +933,7 @@ already strings is left alone."
                               &key id label raw command disabled-p)
   "Return a button that runs COMMAND in PROMPT-BUFFER.
 LABEL is the tooltip. RAW is the button body, such as an icon.
-When DISABLED-P, the button is greyed out and does nothing."
+When DISABLED-P, the button is grayed out and does nothing."
   (make-instance 'user-interface:button
                  :id id
                  :html-class (if disabled-p "button disabled" "button")
@@ -945,7 +945,7 @@ When DISABLED-P, the button is greyed out and does nothing."
                                (nyxt/ps:lisp-eval
                                 (:title id
                                  :buffer prompt-buffer)
-                                (funcall (sym:resolve-symbol command :command)
+                                (funcall* (sym:resolve-symbol command :command)
                                          prompt-buffer))))))
 
 (-> prompt-attributes-button (prompt-buffer prompter:source) t)
