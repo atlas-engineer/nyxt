@@ -824,6 +824,41 @@ Right panels are stored from the edge toward the page."
             (reverse (subseq row split))
             rest)))
 
+(-> panel-command (symbol) symbol)
+(defun panel-command (class-name)
+  "Return the command that adds the panel CLASS-NAME, from `*panels*'."
+  (let ((command (third (find class-name *panels* :key #'first))))
+    (if (and command (fboundp command))
+        command
+        (error "Panel ~s is not registered." class-name))))
+
+(defmethod customize-instance :after ((window window) &key &allow-other-keys)
+  "Open `default-panels' when WINDOW is created.
+Left panels keep the list order, from the outer edge toward the page.
+Right panels follow, from the page toward the outer edge.
+A bad entry is reported and does not abort creation of WINDOW."
+  (handler-case
+      (when (default-panels window)
+        (let ((opened '()))
+          (dolist (entry (default-panels window))
+            (unless (typep entry '(cons symbol (cons keyword null)))
+              (error "Panel entry ~s is not a list of a class and a side." entry))
+            (destructuring-bind (class side) entry
+              (unless (member side '(:left :right))
+                (error "Panel ~s side is ~s, expected :LEFT or :RIGHT." class side))
+              (push (list (funcall (panel-command class) window) side) opened)))
+          (setf opened (nreverse opened))
+          (dolist (item opened)
+            (setf (slot-value (first item) 'side) (second item)))
+          (let* ((panels (mapcar #'first opened))
+                 (rest (remove-if #'panel-buffer-p (panel-buffers window)))
+                 (row (append (remove :right panels :key #'side)
+                              (remove :left panels :key #'side))))
+            (setf (panel-buffers window) (panel-buffers-from-row row rest))
+            (enable-panel-buffers window))))
+    (error (condition)
+      (echo-warning "Could not open the default panels: ~a" condition))))
+
 (defmethod (setf buffer) :after ((buffer web-buffer) (window window))
   "The panels float on the page that just became active.
 Specialized on `web-buffer' so the status bar's `buffer' handler, which

@@ -138,6 +138,288 @@ Each radio shows the theme name and a square for every color from
                                           :style (format nil "background-color:~a"
                                                          color)))))))))))))
 
+(-> configured-default-panels () list)
+(defun configured-default-panels ()
+  "Return the `default-panels' value a new window receives.
+The saved configuration wins. Otherwise the current window's slot does."
+  (let* ((config (ignore-errors (files:content *auto-config-file*)))
+         (class-form (find-if (lambda (form)
+                                (and (class-form-p form)
+                                     (eq (class-name form) 'window)))
+                              config))
+         (slot-form (when class-form
+                      (find-if (lambda (form)
+                                 (and (slot-form-p form)
+                                      (eq (name form) 'default-panels)))
+                               (forms class-form)))))
+    (cond (slot-form
+           (let ((value (value slot-form)))
+             (if (and (consp value) (eq (first value) 'quote))
+                 (second value)
+                 value)))
+          ((current-window) (default-panels (current-window)))
+          (t '()))))
+
+(-> panel-class-name-string (symbol) string)
+(defun panel-class-name-string (class-name)
+  "Return the name of CLASS-NAME as Settings prints it."
+  (prini-to-string class-name :package (find-package :nyxt)))
+
+(-> panel-class-named (string) (maybe symbol))
+(defun panel-class-named (name)
+  "Return the panel class whose Settings name is NAME."
+  (first (find name *panels*
+               :key (lambda (entry)
+                      (panel-class-name-string (first entry)))
+               :test #'string=)))
+
+(-> save-default-panels (list) t)
+(defun save-default-panels (panels)
+  "Store PANELS as the panels a new window opens.
+Each entry is (CLASS SIDE). The relative order of one side is the order
+those panels appear on that side."
+  (hooks:add-hook (customize-hook (find-class 'window))
+                  (make-instance 'hooks:handler
+                                 :name 'configure-default-panels
+                                 :fn (lambda (window)
+                                       (setf (default-panels window) panels))))
+  (auto-configure :class-name 'window
+                  :slot 'default-panels
+                  :slot-value (if panels
+                                  `(quote ,panels)
+                                  nil))
+  nil)
+
+(-> panel-title (symbol) string)
+(defun panel-title (class-name)
+  "Return the Settings name of CLASS-NAME."
+  (or (second (find class-name *panels* :key #'first)) ""))
+
+(-> panel-chip (symbol keyword) null)
+(defun panel-chip (class-name side)
+  "Write the chip for CLASS-NAME on SIDE.
+SIDE is `:left', `:right', or `:off'."
+  (spinneret:with-html
+    (:button :class (if (eq side :off) "chip quiet" "chip")
+             :type "button"
+             :draggable "true"
+             :data-panel (panel-class-name-string class-name)
+             :data-side (string-downcase side)
+             :title "Drag to move."
+             (panel-title class-name)))
+  nil)
+
+(-> unplaced-panel-classes (list) list)
+(defun unplaced-panel-classes (configured)
+  "Return known panel classes that CONFIGURED does not place, by title."
+  (let ((placed (mapcar #'first configured)))
+    (sort (loop for (class) in *panels*
+                unless (member class placed)
+                  collect class)
+          #'string-lessp
+          :key #'panel-title)))
+
+(-> panel-settings-rows () null)
+(defun panel-settings-rows ()
+  "Write the Left and Right panel stacks for Settings.
+Each stack runs from top to bottom in the order panels were added.
+Panels in neither stack are listed underneath."
+  (let* ((configured (configured-default-panels))
+         (known (lambda (class) (find class *panels* :key #'first)))
+         (on-side (lambda (side)
+                    (loop for (class entry-side) in configured
+                          when (and (eq entry-side side) (funcall known class))
+                            collect class))))
+    (spinneret:with-html
+      (:tr :class "group"
+           (:th :colspan 2 :scope "rowgroup" "Panels"))
+      (:tr
+       (:td :class "panel-layout" :colspan 2
+            (:div :class "panel-layout"
+                  (:div :class "sides"
+                        (:div :class "side left"
+                              (:div :class "label" "Left")
+                              (:div :class "stack"
+                                    (dolist (class-name (funcall on-side :left))
+                                      (panel-chip class-name :left))))
+                        (:div :class "side right"
+                              (:div :class "label" "Right")
+                              (:div :class "stack"
+                                    (dolist (class-name (funcall on-side :right))
+                                      (panel-chip class-name :right)))))
+                  (:div :class "unplaced"
+                        (:div :class "chips"
+                              (dolist (class-name (unplaced-panel-classes configured))
+                                (panel-chip class-name :off)))))))))
+  nil)
+
+(-> panel-side-names (buffer string) (values list boolean))
+(defun panel-side-names (buffer side)
+  "Return panel names in document order for SIDE.
+The second value is NIL when BUFFER's page could not be read."
+  (let ((value (handler-case
+                   (ffi-buffer-evaluate-javascript
+                    buffer
+                    (ps:ps
+                      ((lambda ()
+                         (let ((layout (ps:chain document (query-selector ".panel-layout"))))
+                           (if layout
+                               (ps:chain
+                                (ps:chain *array
+                                          (from (ps:chain layout
+                                                          (query-selector-all
+                                                           (ps:lisp
+                                                            (format nil ".side.~a .chip" side)))))
+                                          (map (lambda (chip)
+                                                 (ps:@ chip dataset panel))))
+                                (join "||"))
+                               "missing"))))))
+                 (error ()
+                   nil))))
+    (cond ((equal value "missing")
+           (values '() nil))
+          ((stringp value)
+           (values (if (string= value "")
+                       '()
+                       (str:split "||" value))
+                   t))
+          (t (values '() nil)))))
+
+(-> save-panel-row-order (buffer) t)
+(defun save-panel-row-order (buffer)
+  "Store the left and right chip order of BUFFER as `default-panels'.
+A chip that is not shown is left out. A read that names an unknown panel
+is ignored."
+  (multiple-value-bind (left left-ok) (panel-side-names buffer "left")
+    (multiple-value-bind (right right-ok) (panel-side-names buffer "right")
+      (when (and left-ok right-ok)
+        (let* ((configured (configured-default-panels))
+               (unknown (remove-if (lambda (entry)
+                                     (find (first entry) *panels* :key #'first))
+                                   configured))
+               (classes (mapcar #'panel-class-named (append left right)))
+               (panels (append (mapcar (lambda (class) (list class :left))
+                                       (subseq classes 0 (length left)))
+                               (mapcar (lambda (class) (list class :right))
+                                       (subseq classes (length left)))
+                               unknown)))
+          (when (and (every #'identity classes)
+                     (= (length classes)
+                        (length (remove-duplicates classes)))
+                     (not (equal panels configured)))
+            (save-default-panels panels))))))
+  nil)
+
+(-> panel-drag-script (buffer) string)
+(defun panel-drag-script (buffer)
+  "Return the script that moves panels between the Left and Right stacks.
+A chip dropped on a stack joins it from the top down. A chip dropped
+outside both stacks is left out. Dropping saves that arrangement."
+  (ps:ps
+    ((lambda ()
+       (let* ((layout (ps:chain document (query-selector ".panel-layout")))
+              (dragging nil)
+              (home-parent nil)
+              (home nil)
+              (home-side nil)
+              (committed nil)
+              (place
+               (lambda (event)
+                 (when (and dragging (ps:@ event target))
+                   (let ((side (ps:chain event target (closest ".side"))))
+                     (cond
+                       (side
+                        (let* ((stack (ps:chain side (query-selector ".stack")))
+                               (chips (ps:chain *array
+                                                (from (ps:chain stack
+                                                                (query-selector-all ".chip")))
+                                                (filter (lambda (chip)
+                                                          (not (eq chip dragging))))))
+                               (before nil)
+                               (found nil))
+                          (dotimes (i (length chips))
+                            (unless found
+                              (let* ((chip (aref chips i))
+                                     (box (ps:chain chip (get-bounding-client-rect))))
+                                (when (< (ps:@ event client-y)
+                                         (+ (ps:@ box top) (/ (ps:@ box height) 2)))
+                                  (setf before chip
+                                        found t)))))
+                          (ps:chain stack (insert-before dragging before))
+                          (setf (ps:@ dragging dataset side)
+                                (if (ps:chain side class-list (contains "left"))
+                                    "left"
+                                    "right"))))
+                       ((ps:chain event target (closest ".unplaced"))
+                        (let ((bin (ps:chain layout (query-selector ".unplaced .chips"))))
+                          (unless (eq (ps:@ dragging parent-node) bin)
+                            (ps:chain bin (append-child dragging))
+                            (setf (ps:@ dragging dataset side) "off")))))))))))
+         (when (and layout (not (ps:@ layout dataset order)))
+           (setf (ps:@ layout dataset order) "1")
+           (ps:chain layout
+                     (add-event-listener
+                      "dragstart"
+                      (lambda (event)
+                        (let ((chip (and (ps:@ event target)
+                                         (ps:chain event target (closest ".chip")))))
+                          (when chip
+                            (setf dragging chip
+                                  home-parent (ps:@ chip parent-node)
+                                  home (ps:@ chip next-sibling)
+                                  home-side (ps:@ chip dataset side)
+                                  committed nil)
+                            (ps:chain chip class-list (add "dragging"))
+                            (setf (ps:@ event data-transfer effect-allowed) "move")
+                            (ps:chain event data-transfer
+                                      (set-data "text/plain" (ps:@ chip dataset panel))))))))
+           (ps:chain layout
+                     (add-event-listener
+                      "dragover"
+                      (lambda (event)
+                        (when dragging
+                          (ps:chain event (prevent-default))
+                          (setf (ps:@ event data-transfer drop-effect) "move")
+                          (place event)))))
+           (ps:chain layout
+                     (add-event-listener
+                      "drop"
+                      (lambda (event)
+                        (ps:chain event (prevent-default))
+                        (when dragging
+                          (setf committed t)
+                          (ps:chain dragging class-list (remove "dragging"))
+                          (nyxt/ps:lisp-eval
+                           (:title "panel order"
+                            :buffer buffer)
+                           (save-panel-row-order buffer))))))
+           (ps:chain layout
+                     (add-event-listener
+                      "dragend"
+                      (lambda (event)
+                        (when dragging
+                          (unless committed
+                            (setf (ps:@ dragging dataset side) home-side)
+                            (ps:chain home-parent (insert-before dragging home)))
+                          (ps:chain dragging class-list (remove "dragging"))
+                          (setf dragging nil
+                                committed nil))))))))))
+
+(-> install-panel-drag (buffer) t)
+(defun install-panel-drag (buffer)
+  "Start the panel-order drag on BUFFER.
+The settings page is written with `html-write', so a script tag in the page
+does not run."
+  (ffi-buffer-evaluate-javascript-async buffer (panel-drag-script buffer))
+  nil)
+
+(defmethod on-signal-load-finished ((mode nyxt/mode/help:help-mode) url title)
+  "Start the panel-order drag once the settings page is in place."
+  (declare (ignore title))
+  (when (eq 'common-settings (internal-page-name url))
+    (install-panel-drag (buffer mode)))
+  url)
+
 (define-internal-page-command-global common-settings (&key (section 'keybindings))
     (buffer "*Settings*" 'nyxt/mode/help:help-mode)
   "Display an interface to tweak frequently sought-after user options.
@@ -262,6 +544,80 @@ to the next."
           :outline "2px solid"
           :outline-color ,theme:action-color
           :outline-offset "1px")
+        '("table.settings td.panel-layout"
+          :height "auto"
+          :max-width "none"
+          :width "100%"
+          :overflow "visible"
+          :padding "0 0 7px")
+        '("table.settings .sides"
+          :display "flex"
+          :align-items "stretch"
+          :gap "17px")
+        '("table.settings .side"
+          :flex "1 1 0"
+          :min-width "0"
+          :display "flex"
+          :flex-direction "column")
+        `("table.settings .side .label"
+          :margin "0 0 7px"
+          :font-size "17px"
+          :font-weight "600"
+          :line-height "24px"
+          :color ,theme:on-background-color)
+        `("table.settings .stack"
+          :display "flex"
+          :flex-direction "column"
+          :align-items "stretch"
+          :gap "7px"
+          :box-sizing "border-box"
+          :min-height "55px"
+          :margin "0"
+          :padding "7px"
+          :border-radius "7px"
+          :background-color ,theme:background-color-)
+        '("table.settings .stack button.chip"
+          :width "100%"
+          :justify-content "flex-start"
+          :box-sizing "border-box")
+        '("table.settings .unplaced"
+          :margin-top "17px")
+        '("table.settings .unplaced .chips"
+          :display "flex"
+          :flex-wrap "wrap"
+          :align-items "center"
+          :gap "7px"
+          :min-height "28px")
+        `("table.settings button.chip"
+          :appearance "none"
+          :display "inline-flex"
+          :align-items "center"
+          :flex "none"
+          :height "28px"
+          :margin "0"
+          :padding "0 11px"
+          :border "none"
+          :border-radius "7px"
+          :background-color ,theme:button-color
+          :box-shadow ,(format nil "inset 0 0 0 1px ~a" theme:background-color-)
+          :color ,theme:on-background-color
+          :font-size "17px"
+          :font-weight "400"
+          :line-height "24px"
+          :cursor "grab"
+          :user-select "none")
+        `("table.settings button.chip.quiet"
+          :background-color "transparent")
+        `("table.settings button.chip:hover"
+          :background-color ,theme:button-color-)
+        `("table.settings button.chip.quiet:hover"
+          :background-color ,theme:background-color-)
+        `("table.settings button.chip:focus-visible"
+          :outline "2px solid"
+          :outline-color ,theme:action-color
+          :outline-offset "2px")
+        '("table.settings button.chip.dragging"
+          :opacity "0.45")
         `("table.settings button.button"
           :appearance "none"
           :display "inline-flex"
@@ -475,7 +831,8 @@ to the next."
                                         :marks (default-modes ,buffer))
                               :postprocess (lambda (modes)
                                              `(quote ,(uiop:ensure-list modes)))
-                              :type 'cons))))))))))
+                              :type 'cons)))
+                     (panel-settings-rows))))))))
 
 (defun tls-help (buffer url)
   "Helper function invoked upon TLS certificate errors."

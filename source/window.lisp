@@ -79,6 +79,14 @@ the generic functions on `status-buffer'.  Finally set the `window'
     :type list
     :documentation "Panel buffers beside the page.
 Each stays as tall as the page. Its `side' is `:left' or `:right'.")
+   (default-panels
+    '()
+    :documentation "Panels opened when the window is created.
+Each entry is a list (CLASS SIDE).
+CLASS is a panel class registered in `*panels*'. SIDE is `:left' or `:right'.
+Left entries run from the outer edge toward the page.
+Right entries follow, from the page toward the outer edge.
+The order within a side is the order set in Settings.")
    (window-set-buffer-hook
     (make-instance 'hook-window-buffer)
     :type hook-window-buffer
