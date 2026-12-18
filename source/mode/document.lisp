@@ -386,10 +386,10 @@ The amount scrolled is determined by the buffer's `horizontal-scroll-distance'."
                     (mailto-handler mode))))
 
 (defmethod disable ((mode document-mode) &key)
-  (when (and (mailto-handler mode) (buffer mode)
-             (network-buffer-p (buffer mode)))
-    (hooks:remove-hook (request-resource-hook (buffer mode))
-                       (mailto-handler mode))))
+  (when-let ((handler (mailto-handler mode)))
+    (when (and (buffer mode) (network-buffer-p (buffer mode)))
+      (hooks:remove-hook (request-resource-hook (buffer mode)) handler))
+    (setf (mailto-handler mode) nil)))
 
 (defmethod on-signal-load-finished ((mode document-mode) url title)
   (declare (ignore title))

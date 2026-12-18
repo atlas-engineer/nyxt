@@ -93,3 +93,14 @@
   (let ((buffer (make-instance 'modable-buffer)))
     (assert-true (enable-modes* 'nyxt/mode/document:document-mode buffer))
     (assert-true (disable-modes* 'nyxt/mode/document:document-mode buffer))))
+
+(define-test document-mode-reinstalls-mailto-handler ()
+  (let* ((*browser* (make-instance 'browser))
+         (buffer (make-instance 'web-buffer))
+         (mode (find-mode buffer 'nyxt/mode/document:document-mode)))
+    (assert-true (nyxt/mode/document::mailto-handler mode))
+    (disable-modes* 'nyxt/mode/document:document-mode buffer)
+    (assert-false (nyxt/mode/document::mailto-handler mode))
+    (enable-modes* 'nyxt/mode/document:document-mode buffer)
+    (assert-true (nyxt/mode/document::mailto-handler
+                  (find-mode buffer 'nyxt/mode/document:document-mode)))))
