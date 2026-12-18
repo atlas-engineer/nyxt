@@ -32,19 +32,32 @@ so invoke on a separate thread when possible."
                 (ps:chain element
                           (set-attribute "nyxt-external-editor-target" "1"))
                 t)))
-      (let ((content (%edit-with-external-editor (ffi-buffer-copy buffer))))
-        (when content
-          (ps-eval :async t :buffer buffer
-            (let ((element
-                    (nyxt/ps:qs document
-                                "[nyxt-external-editor-target]")))
-              (when element
-                (ps:chain element
-                          (remove-attribute
-                           "nyxt-external-editor-target"))
-                (ps:chain element (focus))
-                (ps:chain element (select))
-                (nyxt/ps:insert-at element (ps:lisp content))))))))))
+      (let ((content nil))
+        (unwind-protect
+             (setf content
+                   (%edit-with-external-editor (ffi-buffer-copy buffer)))
+          ;; Always clear the target marker, even when the editor cancels or
+          ;; signals an error; insert the content only when editing succeeded.
+          (if content
+              (ps-eval :async t :buffer buffer
+                (let ((element
+                        (nyxt/ps:qs document
+                                    "[nyxt-external-editor-target]")))
+                  (when element
+                    (ps:chain element
+                              (remove-attribute
+                               "nyxt-external-editor-target"))
+                    (ps:chain element (focus))
+                    (ps:chain element (select))
+                    (nyxt/ps:insert-at element (ps:lisp content)))))
+              (ps-eval :async t :buffer buffer
+                (let ((element
+                        (nyxt/ps:qs document
+                                    "[nyxt-external-editor-target]")))
+                  (when element
+                    (ps:chain element
+                              (remove-attribute
+                               "nyxt-external-editor-target")))))))))))
 
 ;; Should belong to user-files.lisp but the define-command-global macro is
 ;; defined later.
