@@ -385,12 +385,30 @@ drawn later and stays hidden until the element is actually visible."
              (when (> (+ left estimated) (- width 2))
                (setf left (ps:chain *math (max 2 (- width estimated 2))))))
          (ps:create :left left :top top)))
+     (defun nyxt-hint-origin (shadow)
+       "Client position of SHADOW's CSS origin.
+A panel's safe-area border and a quirks-mode page can put that origin
+somewhere other than client 0,0."
+       (let ((probe (nyxt/ps:qs shadow "#nyxt-hint-origin")))
+         (unless probe
+           (setf probe (ps:chain document (create-element "div")))
+           (setf (ps:@ probe id) "nyxt-hint-origin")
+           (ps:chain probe style (set-property "position" "absolute" "important"))
+           (ps:chain probe style (set-property "left" "0" "important"))
+           (ps:chain probe style (set-property "top" "0" "important"))
+           (ps:chain probe style (set-property "width" "0" "important"))
+           (ps:chain probe style (set-property "height" "0" "important"))
+           (ps:chain probe style (set-property "margin" "0" "important"))
+           (ps:chain probe style (set-property "pointer-events" "none" "important"))
+           (ps:chain shadow (append-child probe)))
+         (ps:chain probe (get-bounding-client-rect))))
      (defun nyxt-hint-layout ()
        "Move each badge to its element's current viewport position.
 Scrolls inside the page and the page itself both change that position."
        (let ((host (nyxt/ps:qs-id document "nyxt-hints")))
          (when (and host (ps:@ host shadow-root))
-           (let ((viewport (nyxt-hint-viewport)))
+           (let ((viewport (nyxt-hint-viewport))
+                 (origin (nyxt-hint-origin (ps:@ host shadow-root))))
              (ps:dolist (badge (nyxt/ps:qsa (ps:@ host shadow-root) ".nyxt-hint"))
                (let ((element (ps:@ badge nyxt-element)))
                  (if (or (not element) (not (ps:@ element is-connected)))
@@ -403,16 +421,11 @@ Scrolls inside the page and the page itself both change that position."
                                                          (ps:@ badge nyxt-right-align)
                                                          viewport)))
                              (setf (ps:@ badge style display) ""
-                                   (ps:@ badge style top) (+ (ps:@ place top) "px")
-                                   (ps:@ badge style left) (+ (ps:@ place left) "px")))
+                                   (ps:@ badge style top)
+                                   (+ (- (ps:@ place top) (ps:@ origin top)) "px")
+                                   (ps:@ badge style left)
+                                   (+ (- (ps:@ place left) (ps:@ origin left)) "px")))
                            (setf (ps:@ badge style display) "none"))))))))))
-     ;; The overlay is position:fixed in the top layer, so the compositor scrolls
-     ;; the page without moving the badges. The scroll event arrives after that
-     ;; frame is painted; this schedules one layout for the next frame. Badges
-     ;; therefore trail their links while a scroll is in motion and settle when
-     ;; it stops. Measuring each element, rather than translating the overlay by
-     ;; the document scroll offset, is what keeps sticky headers and nested
-     ;; scrollers correct.
      (defun nyxt-hint-on-scroll ()
        (unless (ps:@ window nyxt-hint-scroll-frame)
          (setf (ps:@ window nyxt-hint-scroll-frame)
@@ -478,7 +491,7 @@ Scrolls inside the page and the page itself both change that position."
        (when old
          (when (ps:@ old nyxt-resize-observer)
            (ps:chain old nyxt-resize-observer (disconnect)))
-         (when (ps:@ old hide-popover)
+         (when (ps:chain old (matches ":popover-open"))
            (ps:chain old (hide-popover)))
          (ps:chain old (remove)))
        (setf (ps:@ window nyxt-hint-right-align) right-align-p
@@ -501,11 +514,8 @@ Scrolls inside the page and the page itself both change that position."
        (ps:chain hints-parent style (set-property "pointer-events" "none" "important"))
        (ps:chain hints-parent style (set-property "z-index" "2147483647" "important"))
        ;; A child of body keeps hint coordinates aligned when the page is zoomed.
+       ;; The top layer would anchor this box to the window instead.
        (ps:chain document body (append-child hints-parent))
-       ;; The top layer keeps the badges above page stacking contexts.
-       (when (ps:@ hints-parent show-popover)
-         (setf (ps:@ hints-parent popover) "manual")
-         (ps:chain hints-parent (show-popover)))
        (let ((viewport (nyxt-hint-viewport)))
          (ps:dolist (element (nyxt/ps:rqsa document selector))
            (let ((found (nyxt-hint-classify element right-align-p viewport)))
@@ -731,7 +741,7 @@ those elements to the prompt."
     (when hints-parent
       (when (ps:@ hints-parent nyxt-resize-observer)
         (ps:chain hints-parent nyxt-resize-observer (disconnect)))
-      (when (ps:@ hints-parent hide-popover)
+      (when (ps:chain hints-parent (matches ":popover-open"))
         (ps:chain hints-parent (hide-popover)))
       (ps:chain hints-parent (remove))))
   (ps:dolist (element (nyxt/ps:rqsa document ".nyxt-element-hint"))
