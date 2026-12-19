@@ -891,13 +891,58 @@ The inset shifts the document down and is not a CSS environment variable."
 A strict-mode evaluation throws if that assignment is the first use of the name."
   (uiop:strcat "var __PS_MV_REG;" javascript))
 
+(defun cdp-decode (json)
+  "Decode a CDP JSON result, or NIL when JSON is missing or invalid."
+  (when (and (stringp json) (not (uiop:emptyp json)))
+    (handler-case (j:decode json)
+      (error () nil))))
+
+(defun cdp-children (node)
+  "Return NODE's CDP children as a list. CDP arrays may decode as vectors."
+  (let ((children (and (hash-table-p node) (j:get "children" node))))
+    (cond ((null children) nil)
+          ((listp children) children)
+          ((vectorp children) (coerce children 'list))
+          (t nil))))
+
+(defun cdp-html-node-id (document)
+  "Return the CDP node id of DOCUMENT's HTML element.
+`DOM.getDocument' with depth 1 includes that child. Depth 0 reports only
+`childNodeCount' and leaves `children' empty."
+  (loop for child in (cdp-children document)
+        when (and (hash-table-p child)
+                  (eql (j:get "nodeType" child) 1)
+                  (string-equal (j:get "localName" child) "html"))
+          return (j:get "nodeId" child)))
+
+(defun cdp-document-html (contents)
+  "Return CONTENTS's document as HTML through CDP."
+  (cef:devtools-call contents "DOM.enable" "{}")
+  (when-let* ((document (cdp-decode (cef:devtools-call contents
+                                                      "DOM.getDocument"
+                                                      "{\"depth\":1}")))
+              (root (or (j:get "root" document) document))
+              (node-id (cdp-html-node-id root))
+              (html-result (cdp-decode
+                            (cef:devtools-call contents
+                                               "DOM.getOuterHTML"
+                                               (format nil "{\"nodeId\":~A}" node-id)))))
+    (j:get "outerHTML" html-result)))
+
 (defmethod ffi-buffer-document-model ((buffer cef-buffer))
-  "Read BUFFER's document through CDP and return a plump tree."
+  "Read BUFFER's document through CDP and return a plump tree.
+The HTML serialization is used for ordinary pages. A page that stamped a
+shadow root is read as a pierced CDP tree so those nodes stay in the model."
   (with-web-contents (contents buffer)
-    (when-let ((json (cef:devtools-call contents
-                                       "DOM.getDocument"
-                                       "{\"depth\":-1,\"pierce\":true}")))
-      (nyxt/dom:cdp-document-parse json))))
+    (when-let ((html (cdp-document-html contents)))
+      (let ((dom (nyxt/dom:named-html-parse html)))
+        (if (and dom
+                 (plusp (length (clss:select "[nyxt-shadow-root]" dom))))
+            (when-let ((json (cef:devtools-call contents
+                                                "DOM.getDocument"
+                                                "{\"depth\":-1,\"pierce\":true}")))
+              (nyxt/dom:cdp-document-parse json))
+            dom)))))
 
 (defmethod ffi-buffer-evaluate-javascript ((buffer cef-buffer) javascript
                                            &optional world-name)
