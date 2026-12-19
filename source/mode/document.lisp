@@ -579,8 +579,8 @@ IDS is the heading list in document order. NIL when BUFFER is not finished loadi
     (let ((value (ffi-buffer-evaluate-javascript buffer (heading-offsets-script))))
       (when (and (consp value) (realp (first value)))
         (append (subseq value 0 3)
-                (loop for id in ids
-                      for position in (fourth value)
+                (loop for position in (fourth value)
+                      repeat (length ids)
                       collect position))))))
 
 (-> get-headings (&key (:buffer (or null buffer))) (values list (or null cons)))

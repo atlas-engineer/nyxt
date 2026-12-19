@@ -724,6 +724,7 @@ prompt is refreshed, then its URLs are filled in."
 Viewport badges are drawn before this function returns. When SOURCE is given,
 a background thread fills their URLs, then draws off-screen badges and adds
 those elements to the prompt."
+  (nyxt:ensure-live-nyxt-identifiers buffer)
   (let* ((records (show-viewport-hints buffer selector alphabet css x-placement show-hint-scope-p))
          (elements (mapcar #'make-hint-element records)))
     (when source

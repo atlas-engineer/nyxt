@@ -878,7 +878,7 @@ method on the CEF buffer class."
       (slot-value buffer slot))))
 
 (defun assign-nyxt-identifiers (node &optional (counter 0))
-  "Number NODE and its descendants in BUFFER's document model.
+  "Number NODE and its descendants in the document model.
 The walk matches the live page: shadow children, then light children.
 Existing identifiers stay, so a pierced CDP tree keeps the ids already on the page."
   (when (plump:element-p node)
@@ -910,29 +910,28 @@ A page that is already stamped and unchanged is left alone."
                  (ps:chain document body (has-attribute "nyxt-identifier"))
                  (ps:@ window nyxt-model-observer)
                  (not (ps:@ window nyxt-model-dirty)))
-    (defvar nyxt-identifier-counter 0)
-    (defun add-nyxt-identifiers (node)
-      (when (and node (ps:@ node has-attribute))
-        (unless (ps:chain node (has-attribute "nyxt-identifier"))
+      (defvar nyxt-identifier-counter 0)
+      (defun add-nyxt-identifiers (node)
+        (when (and node (ps:@ node has-attribute))
           (ps:chain node (set-attribute "nyxt-identifier"
-                                        (ps:stringify nyxt-identifier-counter))))
-        (incf nyxt-identifier-counter)
-        (let ((children (if (and (ps:@ node shadow-root)
-                                 (ps:@ node shadow-root children))
-                            (ps:chain *array
-                                      (from (ps:@ node shadow-root children))
-                                      (concat (ps:chain *array
-                                                        (from (ps:@ node children)))))
-                            (ps:@ node children))))
-          (when children
-            (dolist (child children)
-              (add-nyxt-identifiers child))))
-        (when (ps:@ node shadow-root)
-          (ps:chain node (set-attribute "nyxt-shadow-root" ""))))
-      nyxt-identifier-counter)
-    (when (ps:@ document body)
-      (setf nyxt-identifier-counter
-            (add-nyxt-identifiers (ps:chain document body)))))))
+                                        (ps:stringify nyxt-identifier-counter)))
+          (incf nyxt-identifier-counter)
+          (let ((children (if (and (ps:@ node shadow-root)
+                                   (ps:@ node shadow-root children))
+                              (ps:chain *array
+                                        (from (ps:@ node shadow-root children))
+                                        (concat (ps:chain *array
+                                                          (from (ps:@ node children)))))
+                              (ps:@ node children))))
+            (when children
+              (dolist (child children)
+                (add-nyxt-identifiers child))))
+          (when (ps:@ node shadow-root)
+            (ps:chain node (set-attribute "nyxt-shadow-root" ""))))
+        nyxt-identifier-counter)
+      (when (ps:@ document body)
+        (setf nyxt-identifier-counter
+              (add-nyxt-identifiers (ps:chain document body)))))))
 
 (export-always 'update-document-model)
 (defun update-document-model (&key buffer)
