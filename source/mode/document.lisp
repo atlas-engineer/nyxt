@@ -137,6 +137,8 @@ Important pieces of functionality are:
        "C-f" 'scroll-page-down
        "space" 'scroll-page-down
        "pagedown" 'scroll-page-down
+       "C-d" 'scroll-half-page-down
+       "C-u" 'scroll-half-page-up
        "H" 'nyxt/mode/history:history-backwards
        "L" 'nyxt/mode/history:history-forwards)))))
 
@@ -347,6 +349,16 @@ The amount scrolled is determined by the buffer's `horizontal-scroll-distance'."
   (ps-eval :buffer buffer
     (ps:chain window (scroll-by 0 (- (* (ps:lisp (page-scroll-ratio buffer))
                                         (ps:@ window inner-height)))))))
+
+(define-command scroll-half-page-down (buffer)
+  "Scroll down by half a page height."
+  (ps-eval :buffer buffer
+    (ps:chain window (scroll-by 0 (/ (ps:@ window inner-height) 2)))))
+
+(define-command scroll-half-page-up (buffer)
+  "Scroll up by half a page height."
+  (ps-eval :buffer buffer
+    (ps:chain window (scroll-by 0 (- (/ (ps:@ window inner-height) 2))))))
 
 (define-command zoom-page (buffer)
   "Zoom in BUFFER."
