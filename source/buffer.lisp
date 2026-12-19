@@ -618,10 +618,10 @@ The status buffer, the message buffer, and the prompt buffer are instances."))
                         (sym:resolve-symbol :base-mode :mode))))
 
 (define-class document-buffer (buffer)
-  ((document-model-delta-threshold
+  (   (document-model-delta-threshold
     10
-    :documentation "The `document-model' is updated when the changed elements
-exceed this amount."
+    :documentation "Kept for configuration. The `document-model' is refreshed
+when the page reports a DOM change, not by recounting elements."
     :export nil)
    (document-model
     nil
@@ -898,12 +898,57 @@ Return the created buffer."
     (setf (gethash dom nyxt/dom::*dom-buffers*) buffer)
     (unless (uiop:emptyp (plump:text dom))
       (setf (document-model buffer) dom)
+      (watch-document-model buffer)
       (when (web-buffer-p buffer)
         (setf (keywords buffer)
               (analysis:extract-keywords
                (str:join " "
                          (map 'list #'plump:text
                               (clss:select "p" dom)))))))))
+
+(defun watch-document-model (buffer)
+  "Mark BUFFER's page dirty when its DOM changes.
+Nyxt's own hint and identifier attributes do not dirty the model."
+  (ps-eval :buffer buffer
+    (when (ps:@ window nyxt-model-observer)
+      (ps:chain window nyxt-model-observer (disconnect)))
+    (setf (ps:@ window nyxt-model-dirty) nil)
+    (setf (ps:@ window nyxt-model-observer)
+          (ps:new (|MutationObserver|
+                   (lambda (records)
+                     (ps:dolist (record records)
+                       (unless (and (= (ps:@ record type) "attributes")
+                                    (or (= (ps:@ record attribute-name) "nyxt-identifier")
+                                        (= (ps:@ record attribute-name) "nyxt-hint")
+                                        (= (ps:@ record attribute-name) "nyxt-hintable")
+                                        (= (ps:@ record attribute-name) "nyxt-shadow-root")))
+                         (setf (ps:@ window nyxt-model-dirty) t)
+                         (return)))))))
+    (ps:chain window nyxt-model-observer
+              (observe (ps:@ document document-element)
+                       (ps:create "subtree" t
+                                  "childList" t
+                                  "characterData" t
+                                  "attributes" t)))
+    (setf (ps:@ window nyxt-model-dirty) nil)))
+
+(defun document-model-dirty-p (buffer)
+  "Return true when BUFFER's page has changed since the document model was read.
+A page with no observer is dirty, so the next read rebuilds the model.
+Pending mutations are drained first, because the observer callback runs later."
+  (not (eq nil (ps-eval :buffer buffer
+                 (progn
+                   (when (ps:@ window nyxt-model-observer)
+                     (ps:dolist (record (ps:chain window nyxt-model-observer (take-records)))
+                       (unless (and (= (ps:@ record type) "attributes")
+                                    (or (= (ps:@ record attribute-name) "nyxt-identifier")
+                                        (= (ps:@ record attribute-name) "nyxt-hint")
+                                        (= (ps:@ record attribute-name) "nyxt-hintable")
+                                        (= (ps:@ record attribute-name) "nyxt-shadow-root")))
+                         (setf (ps:@ window nyxt-model-dirty) t)
+                         (return))))
+                   (or (not (ps:@ window nyxt-model-observer))
+                       (ps:@ window nyxt-model-dirty)))))))
 
 (export-always 'dead-buffer-p)
 (defun dead-buffer-p (buffer)
@@ -917,43 +962,18 @@ Return the created buffer."
 (defmethod document-model ((buffer document-buffer) &key use-cached-p)
   "A wraparound accessor to BUFFER's `document-model'.
 
-When the page has changed by more than `document-model-delta-threshold'
-elements, runs `update-document-model'."
+When the page has changed since the model was read, runs `update-document-model'."
   (if (or use-cached-p
           (dead-buffer-p buffer)
           (and (slot-exists-p buffer 'status)
                (not (eq (status buffer) :finished))))
       (slot-value buffer 'document-model)
-      (ps-labels :buffer buffer
-        ((%count-dom-elements
-          ()
-          (defvar dom-counter 0)
-          (defun count-dom-elements (node)
-            (when node
-              (incf dom-counter)
-              (when (ps:chain node children)
-                (dolist (child (ps:chain node children))
-                  (count-dom-elements child))))
-            dom-counter)
-          (let ((root (nyxt/ps:qs document "html")))
-            (when root
-              (setf dom-counter 0)
-              (count-dom-elements root)))))
-        (if (dead-buffer-p buffer)
-            (slot-value buffer 'document-model)
-            (let ((value (slot-value buffer 'document-model))
-                  (element-count (%count-dom-elements)))
-              (cond
-                ((not (numberp element-count))
-                 value)
-                ((and value
-                      (< (abs (- (length (clss:select "*" value))
-                                 (truncate element-count)))
-                         (document-model-delta-threshold buffer)))
-                 value)
-                (t
-                 (update-document-model :buffer buffer)
-                 (slot-value buffer 'document-model))))))))
+      (let ((value (slot-value buffer 'document-model)))
+        (if (and value (not (document-model-dirty-p buffer)))
+            value
+            (progn
+              (update-document-model :buffer buffer)
+              (slot-value buffer 'document-model))))))
 
 (defmethod keywords ((buffer buffer))
   nil)
