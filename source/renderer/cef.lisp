@@ -552,7 +552,15 @@ the default height.")
    (blocked-hosts
     nil
     :export nil
-    :documentation "Normalized host names this buffer refuses to load."))
+    :documentation "Normalized host names this buffer refuses to load.")
+   (load-generation
+    0
+    :export nil
+    :documentation "Navigation counter. A finish from an earlier load is ignored.")
+   (pending-load-url
+    nil
+    :export nil
+    :documentation "URL of the navigation that is allowed to finish this buffer."))
   (:export-class-name-p t)
   (:export-accessor-names-p t)
   (:metaclass user-class)
@@ -641,6 +649,34 @@ A prompt adopts the window's view. A web buffer's canvas color depends on
 (defun event-url (data)
   (safe-cef-uri (assoc-value data :url)))
 
+(defun load-url-equal (left right)
+  "Whether LEFT and RIGHT name the same load, ignoring a trailing slash."
+  (let ((left (render-url left))
+        (right (render-url right)))
+    (or (string= left right)
+        (string= (string-right-trim "/" left)
+                 (string-right-trim "/" right)))))
+
+(defun clear-buffer-document-model (buffer)
+  "Drop BUFFER's cached document so the next page cannot reuse it."
+  (when (slot-exists-p buffer 'nyxt::document-model)
+    (setf (slot-value buffer 'nyxt::document-model) nil)))
+
+(defun note-buffer-load (buffer url)
+  "Record that BUFFER has started loading URL.
+The generation rises here so a finish already in flight cannot mark this
+navigation done, including a reload of the same URL."
+  (incf (load-generation buffer))
+  (setf (pending-load-url buffer) (render-url url)
+        (nyxt::status buffer) :loading)
+  (clear-buffer-document-model buffer))
+
+(defun pending-load-p (buffer url generation)
+  "Whether URL and GENERATION still belong to BUFFER's current navigation."
+  (and (= generation (load-generation buffer))
+       (or (null (pending-load-url buffer))
+           (load-url-equal url (pending-load-url buffer)))))
+
 (defmacro run-buffer-thread (name buffer &body body)
   "Run BODY when BUFFER's page view is still alive.
 Load callbacks are queued on other threads. `ffi-buffer-delete' clears the
@@ -658,6 +694,44 @@ Return ELSE when that buffer has no web view."
        (if-let ((,contents (cef:web-contents ,buffer)))
          (progn ,@body)
          ,else))))
+
+(defun install-load-listeners (buffer)
+  "Register BUFFER's navigation listeners.
+A finish is applied only for the load that is still current, and the buffer
+stays loading until that page's document model has been read."
+  (cef:add-listener buffer :did-start-loading
+                    (lambda (buffer data)
+                      (let ((url (event-url data)))
+                        ;; `ffi-buffer-load' already opened this generation.
+                        ;; A link click or reload starts here instead.
+                        (unless (and (eq (nyxt::status buffer) :loading)
+                                     (pending-load-url buffer)
+                                     (load-url-equal url (pending-load-url buffer)))
+                          (note-buffer-load buffer url))
+                        (run-buffer-thread "load-started" buffer
+                          (on-signal-load-started buffer url)))))
+  (cef:add-listener buffer :did-redirect-navigation
+                    (lambda (buffer data)
+                      (let ((url (event-url data)))
+                        (setf (pending-load-url buffer) (render-url url))
+                        (run-buffer-thread "load-redirected" buffer
+                          (setf (url buffer) url)
+                          (on-signal-load-redirected buffer url)))))
+  (cef:add-listener buffer :did-finish-load
+                    (lambda (buffer data)
+                      ;; The page is ready only after this navigation's
+                      ;; document model is in place. A finish from the
+                      ;; previous page must not complete the new load.
+                      (let ((url (event-url data))
+                            (generation (load-generation buffer)))
+                        (run-buffer-thread "load-finished" buffer
+                          (when (pending-load-p buffer url generation)
+                            (setf (url buffer) url)
+                            (setf (title buffer) (ffi-buffer-title buffer))
+                            (unwind-protect
+                                 (on-signal-load-finished buffer url (title buffer))
+                              (when (= generation (load-generation buffer))
+                                (setf (nyxt::status buffer) :finished)))))))))
 
 (defun notify-page-listener (buffer package name)
   "Call PACKAGE's NAME on BUFFER when that function is loaded.
@@ -698,35 +772,7 @@ register the functions that follow a page."
     (cef:add-listener buffer :open-url-from-tab
                       (lambda (buffer data)
                         (open-url-from-tab buffer data)))
-    (cef:add-listener buffer :did-start-loading
-                      (lambda (buffer data)
-                        (setf (nyxt::status buffer) :loading)
-                        (let ((url (event-url data)))
-                          (run-buffer-thread "load-started" buffer
-                            (on-signal-load-started buffer url)))))
-    (cef:add-listener buffer :did-redirect-navigation
-                      (lambda (buffer data)
-                        (let ((url (event-url data)))
-                          (run-buffer-thread "load-redirected" buffer
-                            (setf (url buffer) url)
-                            (on-signal-load-redirected buffer url)))))
-    (cef:add-listener buffer :did-finish-load
-                      (lambda (buffer data)
-                        ;; Status stays :loading until the buffer thread has
-                        ;; applied this navigation. A late finish from the
-                        ;; previous page must not mark the new load done.
-                        (let ((url (event-url data)))
-                          (run-buffer-thread "load-finished" buffer
-                            (let ((current (cef:get-url buffer)))
-                              (when (or (uiop:emptyp current)
-                                        (string= (render-url url) current))
-                                (setf (url buffer) url)
-                                (setf (title buffer) (ffi-buffer-title buffer))
-                                ;; The page is ready to browse. The document
-                                ;; model is built afterwards and must not keep
-                                ;; the load marked unfinished.
-                                (setf (nyxt::status buffer) :finished)
-                                (on-signal-load-finished buffer url (title buffer))))))))
+    (install-load-listeners buffer)
     (cef:add-listener buffer :did-fail-load
                       (lambda (buffer data)
                         ;; ERR_ABORTED (-3) is a navigation that was replaced.
@@ -801,7 +847,7 @@ register the functions that follow a page."
 
 (defmethod ffi-buffer-load ((buffer cef-buffer) url)
   (when (web-buffer-p buffer)
-    (setf (nyxt::status buffer) :loading))
+    (note-buffer-load buffer url))
   (cef:load-url buffer (render-url url)))
 
 (defmethod ffi-buffer-reload ((buffer cef-buffer))
@@ -939,6 +985,15 @@ A strict-mode evaluation throws if that assignment is the first use of the name.
                                                (format nil "{\"nodeId\":~A}" node-id)))))
     (j:get "outerHTML" html-result)))
 
+(defun page-shadow-root-p (dom)
+  "Whether DOM contains a page shadow root.
+The hint overlay is Nyxt's own shadow host. Its badges are not page content,
+and reading the pierced tree for that host turns a large page into tens of
+megabytes of CDP JSON."
+  (loop for node across (clss:select "[nyxt-shadow-root]" dom)
+        thereis (not (string= (or (plump:attribute node "id") "")
+                              "nyxt-hints"))))
+
 (defmethod ffi-buffer-document-model ((buffer cef-buffer))
   "Read BUFFER's document through CDP and return a plump tree.
 The HTML serialization is used for ordinary pages. A page that stamped a
@@ -946,8 +1001,7 @@ shadow root is read as a pierced CDP tree so those nodes stay in the model."
   (with-web-contents (contents buffer)
     (when-let ((html (cdp-document-html contents)))
       (let ((dom (nyxt/dom:named-html-parse html)))
-        (if (and dom
-                 (plusp (length (clss:select "[nyxt-shadow-root]" dom))))
+        (if (and dom (page-shadow-root-p dom))
             (when-let ((json (cef:devtools-call contents
                                                 "DOM.getDocument"
                                                 "{\"depth\":-1,\"pierce\":true}")))
