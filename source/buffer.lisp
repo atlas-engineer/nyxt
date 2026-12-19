@@ -631,6 +631,12 @@ when the page reports a DOM change, not by recounting elements."
     :type (or null plump:node)
     :documentation "A parsed representation of the rendered buffer.
 Computed by `plump:parse', see `update-document-model' for details.")
+   (document-model-lock
+    (bt:make-recursive-lock "document-model")
+    :export nil
+    :documentation "Serializes document-model reads and rebuilds on BUFFER.
+A finished load starts that rebuild while the next browsing command may
+already ask for the model.")
    (keep-search-marks-p
     t
     :type boolean
@@ -899,6 +905,20 @@ Existing identifiers stay, so a pierced CDP tree keeps the ids already on the pa
             do (setf counter (assign-nyxt-identifiers child counter))))
   counter)
 
+(defun live-nyxt-identifier-present-p (buffer element)
+  "Return true when ELEMENT's `nyxt-identifier' is already on BUFFER's page."
+  (when-let ((id (ignore-errors (nyxt/dom:get-nyxt-id element))))
+    (unless (uiop:emptyp id)
+      (eq t (ps-eval :buffer buffer
+              (not (null (nyxt/ps:rqs-nyxt-id document (ps:lisp id)))))))))
+
+(defun ensure-live-nyxt-identifier (buffer element)
+  "Stamp BUFFER's live page when ELEMENT's identifier is not already there.
+Hints stamp the elements they draw. A later click can use that identifier
+without walking the rest of the page."
+  (unless (live-nyxt-identifier-present-p buffer element)
+    (ensure-live-nyxt-identifiers buffer)))
+
 (export-always 'ensure-live-nyxt-identifiers)
 (defun ensure-live-nyxt-identifiers (buffer)
   "Stamp BUFFER's live elements with the same identifiers as the document model.
@@ -936,26 +956,27 @@ A page that is already stamped and unchanged is left alone."
 (export-always 'update-document-model)
 (defun update-document-model (&key buffer)
   "Update BUFFER's `document-model' as to include Nyxt identifiers."
-  (let ((generation (buffer-navigation-id buffer)))
-    (when-let ((dom (or (ffi-buffer-document-model buffer)
-                        (when-let ((body-json (nyxt/dom::get-document-body-json buffer)))
-                          (nyxt/dom::named-json-parse body-json)))))
-      (let ((body (clss:select "body" dom)))
-        (assign-nyxt-identifiers (if (plusp (length body))
-                                     (aref body 0)
-                                     dom)))
-      (setf (gethash dom nyxt/dom::*dom-buffers*) buffer)
-      (unless (or (uiop:emptyp (plump:text dom))
-                  (and generation
-                       (not (eql generation (buffer-navigation-id buffer)))))
-        (setf (document-model buffer) dom)
-        (watch-document-model buffer)
-        (when (web-buffer-p buffer)
-          (setf (keywords buffer)
-                (analysis:extract-keywords
-                 (str:join " "
-                           (map 'list #'plump:text
-                                (clss:select "p" dom))))))))))
+  (bt:with-recursive-lock-held ((document-model-lock buffer))
+    (let ((generation (buffer-navigation-id buffer)))
+      (when-let ((dom (or (ffi-buffer-document-model buffer)
+                          (when-let ((body-json (nyxt/dom::get-document-body-json buffer)))
+                            (nyxt/dom::named-json-parse body-json)))))
+        (let ((body (clss:select "body" dom)))
+          (assign-nyxt-identifiers (if (plusp (length body))
+                                       (aref body 0)
+                                       dom)))
+        (setf (gethash dom nyxt/dom::*dom-buffers*) buffer)
+        (unless (or (uiop:emptyp (plump:text dom))
+                    (and generation
+                         (not (eql generation (buffer-navigation-id buffer)))))
+          (setf (document-model buffer) dom)
+          (watch-document-model buffer)
+          (when (web-buffer-p buffer)
+            (setf (keywords buffer)
+                  (analysis:extract-keywords
+                   (str:join " "
+                             (map 'list #'plump:text
+                                  (clss:select "p" dom)))))))))))
 
 (defun watch-document-model (buffer)
   "Mark BUFFER's page dirty when its DOM changes.
@@ -1042,12 +1063,13 @@ When the page has changed since the model was read, runs `update-document-model'
           (and (slot-exists-p buffer 'status)
                (not (eq (status buffer) :finished))))
       (slot-value buffer 'document-model)
-      (let ((value (slot-value buffer 'document-model)))
-        (if (and value (not (document-model-dirty-p buffer)))
-            value
-            (progn
-              (update-document-model :buffer buffer)
-              (slot-value buffer 'document-model))))))
+      (bt:with-recursive-lock-held ((document-model-lock buffer))
+        (let ((value (slot-value buffer 'document-model)))
+          (if (and value (not (document-model-dirty-p buffer)))
+              value
+              (progn
+                (update-document-model :buffer buffer)
+                (slot-value buffer 'document-model)))))))
 
 (defmethod keywords ((buffer buffer))
   nil)
@@ -1612,29 +1634,24 @@ The buffer with the most recent access time is returned."
   buffer)
 
 (defmethod nyxt/dom:click-element :before ((buffer buffer) element)
-  (declare (ignore element))
-  (ensure-live-nyxt-identifiers buffer))
+  (ensure-live-nyxt-identifier buffer element))
 
 (defmethod nyxt/dom:focus-select-element :before ((buffer buffer) element)
-  (declare (ignore element))
-  (ensure-live-nyxt-identifiers buffer))
+  (ensure-live-nyxt-identifier buffer element))
 
 (defmethod nyxt/dom:check-element :before ((buffer buffer) element &key value)
-  (declare (ignore element value))
-  (ensure-live-nyxt-identifiers buffer))
+  (declare (ignore value))
+  (ensure-live-nyxt-identifier buffer element))
 
 (defmethod nyxt/dom:toggle-details-element :before ((buffer buffer) element)
-  (declare (ignore element))
-  (ensure-live-nyxt-identifiers buffer))
+  (ensure-live-nyxt-identifier buffer element))
 
 (defmethod nyxt/dom:select-option-element :before ((buffer buffer) element parent)
-  (declare (ignore element parent))
-  (ensure-live-nyxt-identifiers buffer))
+  (declare (ignore parent))
+  (ensure-live-nyxt-identifier buffer element))
 
 (defmethod nyxt/dom:scroll-to-element :before ((buffer buffer) element)
-  (declare (ignore element))
-  (ensure-live-nyxt-identifiers buffer))
+  (ensure-live-nyxt-identifier buffer element))
 
 (defmethod nyxt/dom:set-caret-on-start :before ((buffer buffer) element)
-  (declare (ignore element))
-  (ensure-live-nyxt-identifiers buffer))
+  (ensure-live-nyxt-identifier buffer element))
