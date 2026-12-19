@@ -865,6 +865,18 @@ Return the created buffer."
   (buffer-set (id buffer) buffer)
   buffer)
 
+(export-always 'buffer-navigation-id)
+(defun buffer-navigation-id (buffer)
+  "Return BUFFER's current navigation identity, or NIL.
+A document read that finishes after this identity changes belongs to an
+earlier page and must not replace the current model.
+This is a function, because a method on `buffer' is more specific than a
+method on the CEF buffer class."
+  (let* ((package (find-package "NYXT/RENDERER/CEF"))
+         (slot (and package (find-symbol "LOAD-GENERATION" package))))
+    (when (and slot (slot-exists-p buffer slot) (slot-boundp buffer slot))
+      (slot-value buffer slot))))
+
 (export-always 'update-document-model)
 (defun update-document-model (&key buffer)
   "Update BUFFER's `document-model' as to include Nyxt identifiers."
@@ -892,19 +904,22 @@ Return the created buffer."
     (when (ps:@ document body)
       (setf nyxt-identifier-counter
             (add-nyxt-identifiers (ps:chain document body)))))
-  (when-let ((dom (or (ffi-buffer-document-model buffer)
-                      (when-let ((body-json (nyxt/dom::get-document-body-json buffer)))
-                        (nyxt/dom::named-json-parse body-json)))))
-    (setf (gethash dom nyxt/dom::*dom-buffers*) buffer)
-    (unless (uiop:emptyp (plump:text dom))
-      (setf (document-model buffer) dom)
-      (watch-document-model buffer)
-      (when (web-buffer-p buffer)
-        (setf (keywords buffer)
-              (analysis:extract-keywords
-               (str:join " "
-                         (map 'list #'plump:text
-                              (clss:select "p" dom)))))))))
+  (let ((generation (buffer-navigation-id buffer)))
+    (when-let ((dom (or (ffi-buffer-document-model buffer)
+                        (when-let ((body-json (nyxt/dom::get-document-body-json buffer)))
+                          (nyxt/dom::named-json-parse body-json)))))
+      (setf (gethash dom nyxt/dom::*dom-buffers*) buffer)
+      (unless (or (uiop:emptyp (plump:text dom))
+                  (and generation
+                       (not (eql generation (buffer-navigation-id buffer)))))
+        (setf (document-model buffer) dom)
+        (watch-document-model buffer)
+        (when (web-buffer-p buffer)
+          (setf (keywords buffer)
+                (analysis:extract-keywords
+                 (str:join " "
+                           (map 'list #'plump:text
+                                (clss:select "p" dom))))))))))
 
 (defun watch-document-model (buffer)
   "Mark BUFFER's page dirty when its DOM changes.
@@ -933,14 +948,17 @@ Nyxt's own hint overlay and identifier attributes do not dirty the model."
           (ps:new (|MutationObserver|
                    (lambda (records)
                      (ps:dolist (record records)
-                       (unless (or (nyxt-model-hint-mutation-p record)
-                                   (and (= (ps:@ record type) "attributes")
-                                        (or (= (ps:@ record attribute-name) "nyxt-identifier")
-                                            (= (ps:@ record attribute-name) "nyxt-hint")
-                                            (= (ps:@ record attribute-name) "nyxt-hintable")
-                                            (= (ps:@ record attribute-name) "nyxt-shadow-root"))))
-                         (setf (ps:@ window nyxt-model-dirty) t)
-                         (return)))))))
+                      (unless (or (nyxt-model-hint-mutation-p record)
+                                  (and (= (ps:@ record type) "attributes")
+                                       (or (= (ps:@ record attribute-name) "nyxt-identifier")
+                                           (= (ps:@ record attribute-name) "nyxt-hint")
+                                           (= (ps:@ record attribute-name) "nyxt-hintable")
+                                           (= (ps:@ record attribute-name) "nyxt-shadow-root")
+                                           (and (= (ps:@ record attribute-name) "style")
+                                                (eq (ps:@ record target)
+                                                    (ps:@ document document-element))))))
+                        (setf (ps:@ window nyxt-model-dirty) t)
+                        (return)))))))
     (ps:chain window nyxt-model-observer
               (observe (ps:@ document document-element)
                        (ps:create "subtree" t
@@ -962,7 +980,10 @@ Pending mutations are drained first, because the observer callback runs later."
                                       (or (= (ps:@ record attribute-name) "nyxt-identifier")
                                           (= (ps:@ record attribute-name) "nyxt-hint")
                                           (= (ps:@ record attribute-name) "nyxt-hintable")
-                                          (= (ps:@ record attribute-name) "nyxt-shadow-root"))))
+                                          (= (ps:@ record attribute-name) "nyxt-shadow-root")
+                                          (and (= (ps:@ record attribute-name) "style")
+                                               (eq (ps:@ record target)
+                                                   (ps:@ document document-element))))))
                        (setf (ps:@ window nyxt-model-dirty) t))))
                  (and (ps:@ window nyxt-model-observer)
                       (not (ps:@ window nyxt-model-dirty))))))))

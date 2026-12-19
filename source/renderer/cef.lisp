@@ -698,8 +698,7 @@ Return ELSE when that buffer has no web view."
 (defun install-load-listeners (buffer)
   "Register BUFFER's navigation listeners.
 A finish is applied only for the load that is still current. The buffer is
-marked finished before the document model is read, so browsing does not wait
-on that rebuild."
+marked finished before the document model is read."
   (cef:add-listener buffer :did-start-loading
                     (lambda (buffer data)
                       (let ((url (event-url data)))
