@@ -618,7 +618,7 @@ The status buffer, the message buffer, and the prompt buffer are instances."))
                         (sym:resolve-symbol :base-mode :mode))))
 
 (define-class document-buffer (buffer)
-  (   (document-model-delta-threshold
+  ((document-model-delta-threshold
     10
     :documentation "Kept for configuration. The `document-model' is refreshed
 when the page reports a DOM change, not by recounting elements."
