@@ -892,17 +892,18 @@ Return the created buffer."
     (when (ps:@ document body)
       (setf nyxt-identifier-counter
             (add-nyxt-identifiers (ps:chain document body)))))
-  (when-let ((body-json (nyxt/dom::get-document-body-json buffer)))
-    (let ((dom (nyxt/dom::named-json-parse body-json)))
-      (setf (gethash dom nyxt/dom::*dom-buffers*) buffer)
-      (unless (uiop:emptyp (plump:text dom))
-        (setf (document-model buffer) dom)
-        (when (web-buffer-p buffer)
-          (setf (keywords buffer)
-                (analysis:extract-keywords
-                 (str:join " "
-                           (map 'list #'plump:text
-                                (clss:select "p" dom))))))))))
+  (when-let ((dom (or (ffi-buffer-document-model buffer)
+                      (when-let ((body-json (nyxt/dom::get-document-body-json buffer)))
+                        (nyxt/dom::named-json-parse body-json)))))
+    (setf (gethash dom nyxt/dom::*dom-buffers*) buffer)
+    (unless (uiop:emptyp (plump:text dom))
+      (setf (document-model buffer) dom)
+      (when (web-buffer-p buffer)
+        (setf (keywords buffer)
+              (analysis:extract-keywords
+               (str:join " "
+                         (map 'list #'plump:text
+                              (clss:select "p" dom)))))))))
 
 (export-always 'dead-buffer-p)
 (defun dead-buffer-p (buffer)

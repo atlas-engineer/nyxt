@@ -200,6 +200,86 @@ JSON should have the format like what `get-document-body-json' produces:
           (when (json-to-plump decoded root)
             (name-dom-elements root)))))))
 
+(defun cdp-pseudo-p (node)
+  (let ((name (j:get "nodeName" node)))
+    (and (stringp name)
+         (plusp (length name))
+         (char= (char name 0) #\:))))
+
+(defun cdp-list (value)
+  "Return VALUE as a list. CDP arrays may decode as lists or vectors."
+  (cond ((null value) nil)
+        ((listp value) value)
+        ((vectorp value) (coerce value 'list))
+        (t nil)))
+
+(defun cdp-child-nodes (node)
+  "Return NODE's shadow children, then its light children.
+Pseudo-elements are left out. Shadow children come first, matching the old
+page walk."
+  (append (loop for shadow in (cdp-list (j:get "shadowRoots" node))
+                append (cdp-list (j:get "children" shadow)))
+          (loop for child in (cdp-list (j:get "children" node))
+                unless (cdp-pseudo-p child)
+                  collect child)))
+
+(defun cdp-node-to-plump (node parent)
+  "Turn one CDP DOM NODE into a plump node under PARENT."
+  (when (hash-table-p node)
+    (let ((type (j:get "nodeType" node)))
+      (cond
+        ((eql type 3)
+         (plump:make-text-node parent (or (j:get "nodeValue" node) "")))
+        ((eql type 8)
+         (plump:make-comment parent (or (j:get "nodeValue" node) "")))
+        ((eql type 1)
+         (unless (cdp-pseudo-p node)
+           (let ((element (plump:make-element
+                           parent
+                           (str:downcase (or (j:get "localName" node)
+                                             (j:get "nodeName" node)
+                                             "")))))
+             (setf (plump:attributes element)
+                   (sera:lret ((map (plump:make-attribute-map)))
+                     (loop for (key value) on (cdp-list (j:get "attributes" node)) by #'cddr
+                           when (and (stringp key) value)
+                             do (setf (gethash key map) value))
+                     (when-let ((backend (j:get "backendNodeId" node)))
+                       (setf (gethash "nyxt-backend-id" map) (princ-to-string backend))
+                       (unless (gethash "nyxt-identifier" map)
+                         (setf (gethash "nyxt-identifier" map)
+                               (princ-to-string backend))))))
+             (setf (plump:children element)
+                   (plump:ensure-child-array
+                    (map 'vector
+                         (lambda (child)
+                           (cdp-node-to-plump child element))
+                         (remove nil (cdp-child-nodes node)))))
+             element)))
+        ((or (eql type 9) (eql type 11))
+         (let ((found (find-if (lambda (child)
+                                 (and (hash-table-p child)
+                                      (eql (j:get "nodeType" child) 1)
+                                      (string-equal (j:get "localName" child) "html")))
+                               (cdp-child-nodes node))))
+           (when found
+             (cdp-node-to-plump found parent))))))))
+
+(export-always 'cdp-document-parse)
+(-> cdp-document-parse (string) (values (or plump-dom:root null) &optional))
+(defun cdp-document-parse (json)
+  "Return a `plump:root' for a CDP `DOM.getDocument' JSON result.
+Each element keeps its backend node id as `nyxt-identifier'."
+  (let ((decoded (and (stringp json)
+                      (not (uiop:emptyp json))
+                      (handler-case (j:decode json)
+                        (error () nil)))))
+    (when (hash-table-p decoded)
+      (let* ((document (or (j:get "root" decoded) decoded))
+             (root (plump:make-root)))
+        (when (cdp-node-to-plump document root)
+          (name-dom-elements root))))))
+
 (export-always 'copy)
 (defgeneric copy (node &optional parent)
   (:method ((element plump:root) &optional parent)

@@ -891,6 +891,14 @@ The inset shifts the document down and is not a CSS environment variable."
 A strict-mode evaluation throws if that assignment is the first use of the name."
   (uiop:strcat "var __PS_MV_REG;" javascript))
 
+(defmethod ffi-buffer-document-model ((buffer cef-buffer))
+  "Read BUFFER's document through CDP and return a plump tree."
+  (with-web-contents (contents buffer)
+    (when-let ((json (cef:devtools-call contents
+                                       "DOM.getDocument"
+                                       "{\"depth\":-1,\"pierce\":true}")))
+      (nyxt/dom:cdp-document-parse json))))
+
 (defmethod ffi-buffer-evaluate-javascript ((buffer cef-buffer) javascript
                                            &optional world-name)
   (declare (ignore world-name))

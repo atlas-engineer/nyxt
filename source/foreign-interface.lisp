@@ -239,6 +239,12 @@ Meant to display page-loading errors."))
   (:documentation "Register internal custom SCHEME.
 See `scheme'."))
 
+(define-ffi-generic ffi-buffer-document-model (buffer)
+  (:method ((buffer t))
+    nil)
+  (:documentation "Return BUFFER's live document as a plump tree, or NIL.
+The default method returns NIL so the caller can fall back to a page script."))
+
 (define-ffi-generic ffi-buffer-evaluate-javascript (buffer javascript &optional world-name)
   (:documentation "Evaluate JAVASCRIPT, encoded as a string, in BUFFER."))
 (define-ffi-generic ffi-buffer-evaluate-javascript-async (buffer javascript &optional world-name)
