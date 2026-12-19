@@ -712,11 +712,21 @@ register the functions that follow a page."
                             (on-signal-load-redirected buffer url)))))
     (cef:add-listener buffer :did-finish-load
                       (lambda (buffer data)
-                        (setf (nyxt::status buffer) :finished)
+                        ;; Status stays :loading until the buffer thread has
+                        ;; applied this navigation. A late finish from the
+                        ;; previous page must not mark the new load done.
                         (let ((url (event-url data)))
                           (run-buffer-thread "load-finished" buffer
-                            (setf (url buffer) url)
-                            (on-signal-load-finished buffer url (ffi-buffer-title buffer))))))
+                            (let ((current (cef:get-url buffer)))
+                              (when (or (uiop:emptyp current)
+                                        (string= (render-url url) current))
+                                (setf (url buffer) url)
+                                (setf (title buffer) (ffi-buffer-title buffer))
+                                ;; The page is ready to browse. The document
+                                ;; model is built afterwards and must not keep
+                                ;; the load marked unfinished.
+                                (setf (nyxt::status buffer) :finished)
+                                (on-signal-load-finished buffer url (title buffer))))))))
     (cef:add-listener buffer :did-fail-load
                       (lambda (buffer data)
                         ;; ERR_ABORTED (-3) is a navigation that was replaced.
