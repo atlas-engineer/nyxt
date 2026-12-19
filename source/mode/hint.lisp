@@ -332,6 +332,15 @@ drawn later and stays hidden until the element is actually visible."
                    (and (= (ps:@ element tag-name) "INPUT")
                         (= (ps:chain (or (ps:@ element type) "") (to-lower-case)) "hidden")))
            (return-from nyxt-hint-classify nil))
+         (let ((box (ps:chain element (get-bounding-client-rect))))
+           (when (or (< (ps:@ box width) 3)
+                     (< (ps:@ box height) 3))
+             (return-from nyxt-hint-classify nil))
+           (unless (and (< (ps:@ box top) (ps:@ viewport bottom))
+                        (> (ps:@ box bottom) (ps:@ viewport top))
+                        (< (ps:@ box left) (ps:@ viewport right))
+                        (> (ps:@ box right) (ps:@ viewport left)))
+             (return-from nyxt-hint-classify (ps:create :offscreen t))))
          (let ((rects (ps:chain element (get-client-rects)))
                (vp-left (ps:@ viewport left))
                (vp-top (ps:@ viewport top))
@@ -443,6 +452,9 @@ Scrolls inside the page and the page itself both change that position."
        (nyxt-hint-ensure-id element)
        (ps:chain element (set-attribute "nyxt-hintable" ""))
        (ps:chain element (set-attribute "nyxt-hint" hint))
+       (unless (ps:@ window nyxt-hinted)
+         (setf (ps:@ window nyxt-hinted) (array)))
+       (ps:chain (ps:@ window nyxt-hinted) (push element))
        (when show-scope-p
          (ps:chain element class-list (add "nyxt-element-hint")))
        (let ((badge (ps:chain document (create-element "span"))))
@@ -497,6 +509,7 @@ Scrolls inside the page and the page itself both change that position."
        (setf (ps:@ window nyxt-hint-right-align) right-align-p
              (ps:@ window nyxt-hint-show-scope) show-scope-p
              (ps:@ window nyxt-hint-pending) (array)
+             (ps:@ window nyxt-hinted) (array)
              (ps:@ window nyxt-hint-draw-pending) nyxt-hint-draw-pending
              (ps:@ window nyxt-hint-layout) nyxt-hint-layout)
        (ps:chain style (replace-sync css))
@@ -541,10 +554,7 @@ Scrolls inside the page and the page itself both change that position."
                for element = (aref offscreen-elements offscreen-index)
                for hint = (aref hint-strings (+ (length visible) offscreen-index))
                when hint
-               do (nyxt-hint-ensure-id element)
-               and do (ps:chain element (set-attribute "nyxt-hintable" ""))
-               and do (ps:chain element (set-attribute "nyxt-hint" hint))
-               and do (ps:chain pending (push (ps:create :element element :hint hint))))
+               do (ps:chain pending (push (ps:create :element element :hint hint))))
          (setf (ps:@ window nyxt-hint-pending) pending)
          ;; The overlay is fixed to the viewport, so a scroll would leave the
          ;; badges behind their links. Follow the elements instead.
@@ -732,9 +742,12 @@ those elements to the prompt."
     elements))
 
 (define-parenscript remove-hintable-attribute (buffer)
-  (ps:dolist (element (nyxt/ps:rqsa document "[nyxt-hintable]"))
-    (ps:chain element (remove-attribute "nyxt-hintable"))
-    (ps:chain element (remove-attribute "nyxt-hint"))))
+  (let ((hinted (or (ps:@ window nyxt-hinted)
+                    (nyxt/ps:rqsa document "[nyxt-hintable]"))))
+    (ps:dolist (element hinted)
+      (ps:chain element (remove-attribute "nyxt-hintable"))
+      (ps:chain element (remove-attribute "nyxt-hint")))
+    (setf (ps:@ window nyxt-hinted) (array))))
 
 (define-parenscript-async remove-hint-elements (buffer)
   (setf (ps:@ window nyxt-hint-pending) (array))
