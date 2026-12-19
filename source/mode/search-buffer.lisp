@@ -337,8 +337,8 @@ MARK-P accepts the following values:
                       (plump:text-node
                        (let ((text (plump:text child)))
                          ;; Matches circumscribed to a single node
-                         (loop with id = (nyxt/dom:get-nyxt-id node)
-                               for match in (search-all pattern text :test test)
+                         (loop for match in (search-all pattern text :test test)
+                               for id = (nyxt/dom:get-nyxt-id node)
                                do (push (make-instance
                                          'search-match
                                          :pattern pattern
@@ -357,7 +357,7 @@ MARK-P accepts the following values:
                          (multiple-value-bind (patt bounds)
                              ;; Either match with what has been found thus
                              ;; far, or from scratch.
-                             (if (search-contiguous pattern text :found-pattern seen :test test)
+                             (if (plusp (length seen))
                                  (search-contiguous pattern text :found-pattern seen :test test)
                                  (search-contiguous pattern text :test test))
                            (setf seen patt)
