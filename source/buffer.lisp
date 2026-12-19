@@ -936,19 +936,18 @@ Nyxt's own hint and identifier attributes do not dirty the model."
   "Return true when BUFFER's page has changed since the document model was read.
 A page with no observer is dirty, so the next read rebuilds the model.
 Pending mutations are drained first, because the observer callback runs later."
-  (not (eq nil (ps-eval :buffer buffer
-                 (progn
-                   (when (ps:@ window nyxt-model-observer)
-                     (ps:dolist (record (ps:chain window nyxt-model-observer (take-records)))
-                       (unless (and (= (ps:@ record type) "attributes")
-                                    (or (= (ps:@ record attribute-name) "nyxt-identifier")
-                                        (= (ps:@ record attribute-name) "nyxt-hint")
-                                        (= (ps:@ record attribute-name) "nyxt-hintable")
-                                        (= (ps:@ record attribute-name) "nyxt-shadow-root")))
-                         (setf (ps:@ window nyxt-model-dirty) t)
-                         (return))))
-                   (or (not (ps:@ window nyxt-model-observer))
-                       (ps:@ window nyxt-model-dirty)))))))
+  (not (eq t (ps-eval :buffer buffer
+               (progn
+                 (when (ps:@ window nyxt-model-observer)
+                   (ps:dolist (record (ps:chain window nyxt-model-observer (take-records)))
+                     (unless (and (= (ps:@ record type) "attributes")
+                                  (or (= (ps:@ record attribute-name) "nyxt-identifier")
+                                      (= (ps:@ record attribute-name) "nyxt-hint")
+                                      (= (ps:@ record attribute-name) "nyxt-hintable")
+                                      (= (ps:@ record attribute-name) "nyxt-shadow-root")))
+                       (setf (ps:@ window nyxt-model-dirty) t))))
+                 (and (ps:@ window nyxt-model-observer)
+                      (not (ps:@ window nyxt-model-dirty))))))))
 
 (export-always 'dead-buffer-p)
 (defun dead-buffer-p (buffer)
