@@ -908,8 +908,24 @@ Return the created buffer."
 
 (defun watch-document-model (buffer)
   "Mark BUFFER's page dirty when its DOM changes.
-Nyxt's own hint and identifier attributes do not dirty the model."
+Nyxt's own hint overlay and identifier attributes do not dirty the model."
   (ps-eval :buffer buffer
+    (defun nyxt-model-hint-node-p (node)
+      (and node
+           (or (= (ps:@ node id) "nyxt-hints")
+               (and (ps:@ node parent-element)
+                    (ps:chain node (closest "#nyxt-hints"))))))
+    (defun nyxt-model-hint-mutation-p (record)
+      (when (nyxt-model-hint-node-p (ps:@ record target))
+        (return-from nyxt-model-hint-mutation-p t))
+      (when (= (ps:@ record type) "childList")
+        (let ((nodes (ps:chain *array (from (ps:@ record added-nodes))
+                               (concat (ps:chain *array (from (ps:@ record removed-nodes))))))
+              (hint-only t))
+          (ps:dolist (node nodes)
+            (unless (nyxt-model-hint-node-p node)
+              (setf hint-only nil)))
+          (and hint-only (> (ps:@ nodes length) 0)))))
     (when (ps:@ window nyxt-model-observer)
       (ps:chain window nyxt-model-observer (disconnect)))
     (setf (ps:@ window nyxt-model-dirty) nil)
@@ -917,11 +933,12 @@ Nyxt's own hint and identifier attributes do not dirty the model."
           (ps:new (|MutationObserver|
                    (lambda (records)
                      (ps:dolist (record records)
-                       (unless (and (= (ps:@ record type) "attributes")
-                                    (or (= (ps:@ record attribute-name) "nyxt-identifier")
-                                        (= (ps:@ record attribute-name) "nyxt-hint")
-                                        (= (ps:@ record attribute-name) "nyxt-hintable")
-                                        (= (ps:@ record attribute-name) "nyxt-shadow-root")))
+                       (unless (or (nyxt-model-hint-mutation-p record)
+                                   (and (= (ps:@ record type) "attributes")
+                                        (or (= (ps:@ record attribute-name) "nyxt-identifier")
+                                            (= (ps:@ record attribute-name) "nyxt-hint")
+                                            (= (ps:@ record attribute-name) "nyxt-hintable")
+                                            (= (ps:@ record attribute-name) "nyxt-shadow-root"))))
                          (setf (ps:@ window nyxt-model-dirty) t)
                          (return)))))))
     (ps:chain window nyxt-model-observer
@@ -940,11 +957,12 @@ Pending mutations are drained first, because the observer callback runs later."
                (progn
                  (when (ps:@ window nyxt-model-observer)
                    (ps:dolist (record (ps:chain window nyxt-model-observer (take-records)))
-                     (unless (and (= (ps:@ record type) "attributes")
-                                  (or (= (ps:@ record attribute-name) "nyxt-identifier")
-                                      (= (ps:@ record attribute-name) "nyxt-hint")
-                                      (= (ps:@ record attribute-name) "nyxt-hintable")
-                                      (= (ps:@ record attribute-name) "nyxt-shadow-root")))
+                     (unless (or (nyxt-model-hint-mutation-p record)
+                                 (and (= (ps:@ record type) "attributes")
+                                      (or (= (ps:@ record attribute-name) "nyxt-identifier")
+                                          (= (ps:@ record attribute-name) "nyxt-hint")
+                                          (= (ps:@ record attribute-name) "nyxt-hintable")
+                                          (= (ps:@ record attribute-name) "nyxt-shadow-root"))))
                        (setf (ps:@ window nyxt-model-dirty) t))))
                  (and (ps:@ window nyxt-model-observer)
                       (not (ps:@ window nyxt-model-dirty))))))))
