@@ -435,16 +435,51 @@ NEXT-HEADING may be NIL, in which case the text runs to the end of the document.
               do (write-string (plump:text node) stream)
                  (write-char #\Space stream))))))
 
+(-> heading-section-texts (list) list)
+(defun heading-section-texts (elements)
+  "Return the section text that follows each heading in ELEMENTS.
+The walk is one pass over the document. Text inside a heading is left out, and
+script, style, and similar elements are skipped."
+  (if (endp elements)
+      '()
+      (let* ((count (length elements))
+             (index (make-hash-table :test #'eq))
+             (chunks (make-array count))
+             (current nil)
+             (root (loop for node = (first elements) then (plump:parent node)
+                         unless (plump:child-node-p node)
+                           return node)))
+        (loop for element in elements
+              for i from 0
+              do (setf (gethash element index) i
+                       (aref chunks i) (make-string-output-stream)))
+        (labels ((walk (node collect-text)
+                   (let ((heading-index (and (plump:element-p node)
+                                             (gethash node index))))
+                     (when heading-index
+                       (setf current heading-index
+                             collect-text nil))
+                     (when (and collect-text
+                                current
+                                (plump:text-node-p node))
+                       (write-string (plump:text node) (aref chunks current))
+                       (write-char #\Space (aref chunks current)))
+                     (unless (skipped-element-p node)
+                       (when (plump:nesting-node-p node)
+                         (loop for child across (plump:children node)
+                               do (walk child (and collect-text (null heading-index)))))))))
+          (walk root t))
+        (loop for i below count
+              collect (str:collapse-whitespaces
+                       (str:trim (get-output-stream-string (aref chunks i))))))))
+
 (-> heading-keyword-lists (list) list)
 (defun heading-keyword-lists (elements)
   "Return a keyword alist for each heading in ELEMENTS.
 Keywords come from the text that follows that heading and stop at the next
 heading. They are scored across ELEMENTS, so a term that appears under every
 heading sinks."
-  (analysis:extract-keywords
-   (loop for (heading . rest) on elements
-         collect (heading-section-text heading (first rest)))
-   :limit 5))
+  (analysis:extract-keywords (heading-section-texts elements) :limit 5))
 
 (-> heading-depth (t) integer)
 (defun heading-depth (element)
@@ -508,32 +543,33 @@ The outline marks this heading, and `current-heading' returns it."
            (nyxt/dom:get-nyxt-id (element heading)))
       ""))
 
-(-> heading-offsets-script (list) string)
-(defun heading-offsets-script (ids)
-  "Return the script that reads scroll metrics and the document Y of each id in IDS.
+(-> heading-offsets-script () string)
+(defun heading-offsets-script ()
+  "Return the script that reads scroll metrics and each heading's identifier and document Y.
 Document Y is the viewport top plus the scroll Y, so a heading stays put while
-the page scrolls."
+the page scrolls. Headings are collected in document order, including shadow roots."
   (ps:ps
     ((lambda ()
        (let* ((y (or (ps:@ window scroll-y) 0))
               (element (or (ps:@ document scrolling-element)
                            (ps:@ document document-element)))
-              (ids (ps:lisp (cons 'ps:array
-                                  (mapcar (lambda (id)
-                                            (if (stringp id) id ""))
-                                          ids))))
               (out (list y
                          (or (ps:@ window inner-height) 0)
-                         (or (and element (ps:@ element scroll-height)) 0))))
-         (defun find-id (id)
-           (nyxt/ps:rqs-nyxt-id document id))
-         (dotimes (i (length ids))
-           (let ((node (find-id (aref ids i))))
-             (ps:chain out (push (if node
-                                     (+ (ps:@ (ps:chain node (get-bounding-client-rect))
-                                               top)
-                                        y)
-                                     nil)))))
+                         (or (and element (ps:@ element scroll-height)) 0)))
+              (rows (array)))
+         (defun collect-root (root)
+           (ps:dolist (node (ps:chain root (query-selector-all
+                                            "h1, h2, h3, h4, h5, h6")))
+             (ps:chain rows (push (list (or (ps:chain node (get-attribute "nyxt-identifier"))
+                                            "")
+                                        (+ (ps:@ (ps:chain node (get-bounding-client-rect))
+                                                 top)
+                                           y)))))
+           (ps:dolist (host (ps:chain root (query-selector-all "[nyxt-shadow-root]")))
+             (when (ps:@ host shadow-root)
+               (collect-root (ps:@ host shadow-root)))))
+         (collect-root document)
+         (ps:chain out (push rows))
          out)))))
 
 (-> heading-offsets (buffer list) (or null cons))
@@ -542,9 +578,14 @@ the page scrolls."
 An id that is not on the page is NIL. NIL when BUFFER is not finished loading."
   (when (or (not (slot-exists-p buffer 'nyxt::status))
             (eq (nyxt::status buffer) :finished))
-    (let ((value (ffi-buffer-evaluate-javascript buffer (heading-offsets-script ids))))
+    (let ((value (ffi-buffer-evaluate-javascript buffer (heading-offsets-script))))
       (when (and (consp value) (realp (first value)))
-        value))))
+        (let ((positions (make-hash-table :test #'equal)))
+          (dolist (row (fourth value))
+            (when (and (consp row) (stringp (first row)))
+              (setf (gethash (first row) positions) (second row))))
+          (append (subseq value 0 3)
+                  (mapcar (lambda (id) (gethash id positions)) ids)))))))
 
 (-> get-headings (&key (:buffer (or null buffer))) (values list (or null cons)))
 (defun get-headings (&key buffer)
