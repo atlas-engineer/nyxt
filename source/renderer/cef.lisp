@@ -697,8 +697,9 @@ Return ELSE when that buffer has no web view."
 
 (defun install-load-listeners (buffer)
   "Register BUFFER's navigation listeners.
-A finish is applied only for the load that is still current, and the buffer
-stays loading until that page's document model has been read."
+A finish is applied only for the load that is still current. The buffer is
+marked finished before the document model is read, so browsing does not wait
+on that rebuild."
   (cef:add-listener buffer :did-start-loading
                     (lambda (buffer data)
                       (let ((url (event-url data)))
@@ -719,19 +720,17 @@ stays loading until that page's document model has been read."
                           (on-signal-load-redirected buffer url)))))
   (cef:add-listener buffer :did-finish-load
                     (lambda (buffer data)
-                      ;; The page is ready only after this navigation's
-                      ;; document model is in place. A finish from the
-                      ;; previous page must not complete the new load.
+                      ;; A finish from the previous page must not complete
+                      ;; the new load. The page is marked finished before
+                      ;; the document model is read.
                       (let ((url (event-url data))
                             (generation (load-generation buffer)))
                         (run-buffer-thread "load-finished" buffer
                           (when (pending-load-p buffer url generation)
                             (setf (url buffer) url)
                             (setf (title buffer) (ffi-buffer-title buffer))
-                            (unwind-protect
-                                 (on-signal-load-finished buffer url (title buffer))
-                              (when (= generation (load-generation buffer))
-                                (setf (nyxt::status buffer) :finished)))))))))
+                            (setf (nyxt::status buffer) :finished)
+                            (on-signal-load-finished buffer url (title buffer))))))))
 
 (defun notify-page-listener (buffer package name)
   "Call PACKAGE's NAME on BUFFER when that function is loaded.
