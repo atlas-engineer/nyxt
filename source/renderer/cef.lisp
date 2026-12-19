@@ -992,19 +992,34 @@ megabytes of CDP JSON."
         thereis (not (string= (or (plump:attribute node "id") "")
                               "nyxt-hints"))))
 
+(defun live-page-shadow-root-p (buffer)
+  "Whether BUFFER's page has a shadow root other than the hint overlay."
+  (eq t (ps-eval :buffer buffer
+          (defun nyxt-page-shadow-p (root)
+            (ps:dolist (node (ps:chain root (query-selector-all "*")))
+              (when (and (ps:@ node shadow-root)
+                         (not (= (ps:@ node id) "nyxt-hints")))
+                (return-from nyxt-page-shadow-p t))
+              (when (and (ps:@ node shadow-root)
+                         (nyxt-page-shadow-p (ps:@ node shadow-root)))
+                (return-from nyxt-page-shadow-p t)))
+            nil)
+          (nyxt-page-shadow-p document))))
+
 (defmethod ffi-buffer-document-model ((buffer cef-buffer))
   "Read BUFFER's document through CDP and return a plump tree.
-The HTML serialization is used for ordinary pages. A page that stamped a
-shadow root is read as a pierced CDP tree so those nodes stay in the model."
+The HTML serialization is used for ordinary pages. A page with a shadow root
+is read as a pierced CDP tree so those nodes stay in the model."
   (with-web-contents (contents buffer)
-    (when-let ((html (cdp-document-html contents)))
-      (let ((dom (nyxt/dom:named-html-parse html)))
-        (if (and dom (page-shadow-root-p dom))
-            (when-let ((json (cef:devtools-call contents
-                                                "DOM.getDocument"
-                                                "{\"depth\":-1,\"pierce\":true}")))
-              (nyxt/dom:cdp-document-parse json))
-            dom)))))
+    (if (live-page-shadow-root-p buffer)
+        (progn
+          (nyxt:ensure-live-nyxt-identifiers buffer)
+          (when-let ((json (cef:devtools-call contents
+                                              "DOM.getDocument"
+                                              "{\"depth\":-1,\"pierce\":true}")))
+            (nyxt/dom:cdp-document-parse json)))
+        (when-let ((html (cdp-document-html contents)))
+          (nyxt/dom:named-html-parse html)))))
 
 (defmethod ffi-buffer-evaluate-javascript ((buffer cef-buffer) javascript
                                            &optional world-name)

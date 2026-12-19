@@ -877,10 +877,39 @@ method on the CEF buffer class."
     (when (and slot (slot-exists-p buffer slot) (slot-boundp buffer slot))
       (slot-value buffer slot))))
 
-(export-always 'update-document-model)
-(defun update-document-model (&key buffer)
-  "Update BUFFER's `document-model' as to include Nyxt identifiers."
+(defun assign-nyxt-identifiers (node &optional (counter 0))
+  "Number NODE and its descendants in BUFFER's document model.
+The walk matches the live page: shadow children, then light children.
+Existing identifiers stay, so a pierced CDP tree keeps the ids already on the page."
+  (when (plump:element-p node)
+    (unless (plump:has-attribute node "nyxt-identifier")
+      (setf (plump:attribute node "nyxt-identifier") (princ-to-string counter)))
+    (incf counter)
+    (when (plump:has-attribute node "nyxt-shadow-root")
+      (let ((shadow (find "shadow-root" (plump:children node)
+                          :key (lambda (child)
+                                 (and (plump:element-p child) (plump:tag-name child)))
+                          :test #'string=)))
+        (when shadow
+          (setf counter (assign-nyxt-identifiers shadow counter))))))
+  (when (plump:nesting-node-p node)
+    (loop for child across (plump:children node)
+          unless (and (plump:element-p child)
+                      (string= (plump:tag-name child) "shadow-root"))
+            do (setf counter (assign-nyxt-identifiers child counter))))
+  counter)
+
+(export-always 'ensure-live-nyxt-identifiers)
+(defun ensure-live-nyxt-identifiers (buffer)
+  "Stamp BUFFER's live elements with the same identifiers as the document model.
+Commands that find a page node by `nyxt-identifier' call this first. Ordinary
+document reads do not, because walking every node is the slow part of a large page.
+A page that is already stamped and unchanged is left alone."
   (ps-eval :buffer buffer
+    (unless (and (ps:@ document body)
+                 (ps:chain document body (has-attribute "nyxt-identifier"))
+                 (ps:@ window nyxt-model-observer)
+                 (not (ps:@ window nyxt-model-dirty)))
     (defvar nyxt-identifier-counter 0)
     (defun add-nyxt-identifiers (node)
       (when (and node (ps:@ node has-attribute))
@@ -903,11 +932,19 @@ method on the CEF buffer class."
       nyxt-identifier-counter)
     (when (ps:@ document body)
       (setf nyxt-identifier-counter
-            (add-nyxt-identifiers (ps:chain document body)))))
+            (add-nyxt-identifiers (ps:chain document body)))))))
+
+(export-always 'update-document-model)
+(defun update-document-model (&key buffer)
+  "Update BUFFER's `document-model' as to include Nyxt identifiers."
   (let ((generation (buffer-navigation-id buffer)))
     (when-let ((dom (or (ffi-buffer-document-model buffer)
                         (when-let ((body-json (nyxt/dom::get-document-body-json buffer)))
                           (nyxt/dom::named-json-parse body-json)))))
+      (let ((body (clss:select "body" dom)))
+        (assign-nyxt-identifiers (if (plusp (length body))
+                                     (aref body 0)
+                                     dom)))
       (setf (gethash dom nyxt/dom::*dom-buffers*) buffer)
       (unless (or (uiop:emptyp (plump:text dom))
                   (and generation
@@ -1574,3 +1611,31 @@ The buffer with the most recent access time is returned."
   "Open the inspector, a graphical tool to inspect BUFFER."
   (ffi-inspector-show buffer)
   buffer)
+
+(defmethod nyxt/dom:click-element :before ((buffer buffer) element)
+  (declare (ignore element))
+  (ensure-live-nyxt-identifiers buffer))
+
+(defmethod nyxt/dom:focus-select-element :before ((buffer buffer) element)
+  (declare (ignore element))
+  (ensure-live-nyxt-identifiers buffer))
+
+(defmethod nyxt/dom:check-element :before ((buffer buffer) element &key value)
+  (declare (ignore element value))
+  (ensure-live-nyxt-identifiers buffer))
+
+(defmethod nyxt/dom:toggle-details-element :before ((buffer buffer) element)
+  (declare (ignore element))
+  (ensure-live-nyxt-identifiers buffer))
+
+(defmethod nyxt/dom:select-option-element :before ((buffer buffer) element parent)
+  (declare (ignore element parent))
+  (ensure-live-nyxt-identifiers buffer))
+
+(defmethod nyxt/dom:scroll-to-element :before ((buffer buffer) element)
+  (declare (ignore element))
+  (ensure-live-nyxt-identifiers buffer))
+
+(defmethod nyxt/dom:set-caret-on-start :before ((buffer buffer) element)
+  (declare (ignore element))
+  (ensure-live-nyxt-identifiers buffer))

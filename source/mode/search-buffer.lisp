@@ -113,12 +113,14 @@ two complementary ways: (1) the Lisp-side DOM (powered by `plump' and
 
 (defmethod mark ((match search-match))
   "Mark MATCH in its corresponding buffer.
+The live page is stamped first so the match can be found by `nyxt-identifier'.
 
 The DOM is mutated via Javascript by wrapping MATCH around a span element.  In
 some cases, when MATCH spans multiple text nodes, multiple span elements wrap
 MATCH.
 
 Style it via CSS selector \"[nyxt-search-mark]\"."
+  (nyxt:ensure-live-nyxt-identifiers (buffer match))
   (ps-eval :async t :buffer (buffer match)
     ;; StaticRange may improve performance at the cost of correctness.
     (defun create-range () (ps:chain document (create-range)))

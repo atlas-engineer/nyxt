@@ -545,7 +545,7 @@ The outline marks this heading, and `current-heading' returns it."
 
 (-> heading-offsets-script () string)
 (defun heading-offsets-script ()
-  "Return the script that reads scroll metrics and each heading's identifier and document Y.
+  "Return the script that reads scroll metrics and each heading's document Y.
 Document Y is the viewport top plus the scroll Y, so a heading stays put while
 the page scrolls. Headings are collected in document order, including shadow roots."
   (ps:ps
@@ -560,12 +560,10 @@ the page scrolls. Headings are collected in document order, including shadow roo
          (defun collect-root (root)
            (ps:dolist (node (ps:chain root (query-selector-all
                                             "h1, h2, h3, h4, h5, h6")))
-             (ps:chain rows (push (list (or (ps:chain node (get-attribute "nyxt-identifier"))
-                                            "")
-                                        (+ (ps:@ (ps:chain node (get-bounding-client-rect))
-                                                 top)
-                                           y)))))
-           (ps:dolist (host (ps:chain root (query-selector-all "[nyxt-shadow-root]")))
+             (ps:chain rows (push (+ (ps:@ (ps:chain node (get-bounding-client-rect))
+                                           top)
+                                     y))))
+           (ps:dolist (host (ps:chain root (query-selector-all "*")))
              (when (ps:@ host shadow-root)
                (collect-root (ps:@ host shadow-root)))))
          (collect-root document)
@@ -574,18 +572,16 @@ the page scrolls. Headings are collected in document order, including shadow roo
 
 (-> heading-offsets (buffer list) (or null cons))
 (defun heading-offsets (buffer ids)
-  "Return BUFFER's scroll Y, view height, scroll height, and the document Y of each id.
-An id that is not on the page is NIL. NIL when BUFFER is not finished loading."
+  "Return BUFFER's scroll Y, view height, scroll height, and one document Y per heading.
+IDS is the heading list in document order. NIL when BUFFER is not finished loading."
   (when (or (not (slot-exists-p buffer 'nyxt::status))
             (eq (nyxt::status buffer) :finished))
     (let ((value (ffi-buffer-evaluate-javascript buffer (heading-offsets-script))))
       (when (and (consp value) (realp (first value)))
-        (let ((positions (make-hash-table :test #'equal)))
-          (dolist (row (fourth value))
-            (when (and (consp row) (stringp (first row)))
-              (setf (gethash (first row) positions) (second row))))
-          (append (subseq value 0 3)
-                  (mapcar (lambda (id) (gethash id positions)) ids)))))))
+        (append (subseq value 0 3)
+                (loop for id in ids
+                      for position in (fourth value)
+                      collect position))))))
 
 (-> get-headings (&key (:buffer (or null buffer))) (values list (or null cons)))
 (defun get-headings (&key buffer)
