@@ -147,15 +147,26 @@ then alphabetical order."
         ((> (third left) (third right)) nil)
         (t (string< (first left) (first right)))))
 
-(-> top-keywords (hash-table list integer &optional (or null integer)) list)
-(defun top-keywords (table tables document-count &optional limit)
+(-> document-frequencies (list) hash-table)
+(defun document-frequencies (tables)
+  "Count how many term tables in TABLES contain each stem."
+  (let ((freq (make-hash-table :test #'equal)))
+    (dolist (table tables)
+      (maphash (lambda (stem _)
+                 (declare (ignore _))
+                 (incf (gethash stem freq 0)))
+               table))
+    freq))
+
+(-> top-keywords (hash-table hash-table integer &optional (or null integer)) list)
+(defun top-keywords (table frequencies document-count &optional limit)
   "Return an alist of (surface . score) for TABLE.
-Score is the term count times a smoothed inverse document frequency across
-TABLES. DOCUMENT-COUNT is the number of documents in that collection."
+Score is the term count times a smoothed inverse document frequency from
+FREQUENCIES. DOCUMENT-COUNT is the number of documents in that collection."
   (let ((entries '())
         (document-count (max 1 document-count)))
     (maphash (lambda (stem stat)
-               (let* ((frequency (count-if (lambda (other) (gethash stem other)) tables))
+               (let* ((frequency (gethash stem frequencies 0))
                       (idf (log (+ 1 (/ document-count (max 1 frequency)))))
                       (score (* (occurrences stat) idf)))
                  (push (list (preferred-surface stat) score (term-position stat))
@@ -178,9 +189,10 @@ Terms are scored across TEXTS, so a term that occurs in many of them sinks."
                                                  :string-contents (if (stringp text) text "")))
                                 texts))
              (tables (mapcar (lambda (document) (term-table (tokens document)))
-                             documents)))
+                             documents))
+             (frequencies (document-frequencies tables)))
         (mapcar (lambda (table)
-                  (top-keywords table tables (length tables) limit))
+                  (top-keywords table frequencies (length tables) limit))
                 tables))))
 
 (export-always 'keywords)
@@ -198,7 +210,7 @@ same document always yields the same keywords."
          (table (if index
                     (elt tables index)
                     (term-table (tokens document)))))
-    (top-keywords table tables (length tables))))
+    (top-keywords table (document-frequencies tables) (length tables))))
 
 (export-always 'extract-keywords)
 (-> extract-keywords ((or string list) &key (:limit integer)) list)
