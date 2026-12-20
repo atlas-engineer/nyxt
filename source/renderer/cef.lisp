@@ -1146,10 +1146,9 @@ is read as a pierced CDP tree so those nodes stay in the model."
 (defun update-window-buffer-bounds (window delta)
   "Recalculate the bounds of WINDOW's buffer to match WINDOW."
   (declare (ignore delta))
-  (when (nyxt::split-buffer window)
-    (cef:set-split-view window (nyxt::split-buffer window)
-                        :ratio (nyxt::split-ratio window)))
-  (unless (nyxt::split-buffer window)
+  (when (nyxt::pane-buffers window)
+    (ffi-window-set-panes window (nyxt::pane-buffers window) (nyxt::pane-weights window)))
+  (unless (nyxt::pane-buffers window)
     (when (buffer window)
       (let ((window-bounds (cef:get-content-bounds window)))
         (cef:set-bounds (buffer window)
@@ -1415,10 +1414,14 @@ page alone. Clearing VALUE restores the page without a reload."
 
 (define-class cef-window (cef:window)
   ((current-view)
-   (split-view
+   (pane-dividers
+    '()
+    :export nil
+    :documentation "Divider views between the window's page panes.")
+   (pane-drag
     nil
     :export nil
-    :documentation "The right page view while the window is split vertically.")
+    :documentation "Divider index, start screen x, and starting weights while a divider is dragged.")
    (panel-views-p
     nil
     :documentation "Whether the status, message, and prompt views have been added.
@@ -1610,12 +1613,16 @@ returns to the message loop."
                (ignore-errors (cef:web-contents page))
                (find page (cef:views window)))
       (ignore-errors (cef:remove-view window page :kill-view-p nil))))
-  (when-let ((page (split-view window)))
-    (when (and (ignore-errors (cef:web-contents page))
+  (dolist (page (nyxt::pane-buffers window))
+    (when (and page
+               (not (eq page (current-view window)))
+               (ignore-errors (cef:web-contents page))
                (find page (cef:views window)))
       (ignore-errors (cef:remove-view window page :kill-view-p nil))))
+  (dolist (divider (pane-dividers window))
+    (ignore-errors (cef:remove-view window divider)))
   (setf (current-view window) nil
-        (split-view window) nil)
+        (pane-dividers window) '())
   (cef:kill window))
 
 (defmethod ffi-window-to-foreground ((window cef-window))
@@ -1644,41 +1651,102 @@ returns to the message loop."
   (declare (ignore window))
   t)
 
-(defmethod ffi-window-set-split ((window cef-window) (buffer cef-buffer) ratio)
-  (cef:set-split-view window buffer :ratio ratio)
-  (setf (split-view window) buffer)
-  buffer)
+(defun pane-divider-html ()
+  "Return the divider document that reports a drag."
+  "<!doctype html><style>html,body{margin:0;height:100%;background:#8d8d8d;cursor:col-resize}</style>
+<script>
+let drag=false;
+function send(phase,x){
+  if(!window.cefQuery)return;
+  cefQuery({request:JSON.stringify({kind:'pane-drag',phase:phase,x:x}),persistent:false,onSuccess:function(){},onFailure:function(){}});
+}
+document.addEventListener('pointerdown',function(e){drag=true;document.body.setPointerCapture(e.pointerId);send('start',e.screenX);});
+document.addEventListener('pointermove',function(e){if(drag)send('move',e.screenX);});
+document.addEventListener('pointerup',function(e){if(drag){drag=false;send('end',e.screenX);}});
+</script>")
+
+(defun ensure-pane-dividers (window count)
+  "Return COUNT divider views for WINDOW, creating any that are missing."
+  (loop while (< (length (pane-dividers window)) count)
+        for view = (make-instance 'cef:view :alloy-p t :isolated-context-p t :url "about:blank")
+        do (cef:load-html view (pane-divider-html))
+           (cef:add-listener view :pane-drag
+                             (lambda (divider data)
+                               (drag-pane-divider window divider data)))
+           (setf (pane-dividers window) (append (pane-dividers window) (list view))))
+  (loop while (> (length (pane-dividers window)) count)
+        for extra = (first (last (pane-dividers window)))
+        do (ignore-errors (cef:remove-view window extra))
+           (setf (pane-dividers window) (butlast (pane-dividers window))))
+  (pane-dividers window))
+
+(defun drag-pane-divider (window divider data)
+  "Resize the panes beside DIVIDER."
+  (let* ((phase (cdr (assoc :phase data)))
+         (x (cdr (assoc :x data)))
+         (index (position divider (pane-dividers window))))
+    (when (and index (nyxt::pane-weights window) (stringp phase) (integerp x))
+      (cond
+        ((string= phase "start")
+         (setf (pane-drag window) (list index x (copy-list (nyxt::pane-weights window)))))
+        ((and (pane-drag window) (member phase '("move" "end") :test #'string=))
+         (destructuring-bind (drag-index start weights) (pane-drag window)
+           (declare (ignore drag-index))
+           (let* ((span (or (cdr (assoc :width (cef:get-content-bounds window))) 1))
+                  (delta (round (* (- x start) 1000) (max 1 span)))
+                  (next (copy-list weights)))
+             (when (and (>= (+ (nth index next) delta) 150)
+                        (>= (- (nth (1+ index) next) delta) 150))
+               (incf (nth index next) delta)
+               (decf (nth (1+ index) next) delta)
+               (setf (nyxt::pane-weights window) next)
+               (ffi-window-set-panes window (nyxt::pane-buffers window) next))
+             (when (string= phase "end")
+               (setf (pane-drag window) nil)))))))))
+
+(defmethod ffi-window-set-panes ((window cef-window) buffers weights)
+  (let* ((dividers (ensure-pane-dividers window (max 0 (1- (length buffers)))))
+         (parts '()))
+    (loop for buffer in buffers
+          for weight in weights
+          for index from 0
+          do (push (format nil "~a:~a" (cef:id buffer) weight) parts)
+             (when (< index (length dividers))
+               (push (format nil "d~a" (cef:id (nth index dividers))) parts)))
+    (dolist (view (copy-list (cef:views window)))
+      (when (and (typep view 'web-buffer)
+                 (not (panel-buffer-p view))
+                 (include-in-buffer-list-p view)
+                 (not (member view buffers)))
+        (ignore-errors (cef:remove-view window view :kill-view-p nil))))
+    (dolist (buffer buffers)
+      (unless (find buffer (cef:views window))
+        (cef:add-content-view window buffer :side :page)))
+    (cef:set-page-layout window (format nil "~{~a~^,~}" (nreverse parts)))
+    (setf (current-view window) (or (find (buffer window) buffers) (first buffers)))
+    buffers))
 
 (defmethod ffi-window-clear-split ((window cef-window))
-  (when-let ((view (split-view window)))
-    (cef:set-split-view window nil)
-    (when (find view (cef:views window))
-      (cef:remove-view window view :kill-view-p nil))
-    (setf (split-view window) nil))
+  (cef:set-page-layout window "")
+  (dolist (divider (pane-dividers window))
+    (ignore-errors (cef:remove-view window divider)))
+  (setf (pane-dividers window) '()
+        (pane-drag window) nil)
+  (dolist (page (nyxt::pane-buffers window))
+    (when (and page (not (eq page (buffer window))) (find page (cef:views window)))
+      (ignore-errors (cef:remove-view window page :kill-view-p nil))))
   window)
 
 (defmethod ffi-window-unshow-buffer ((window window) (buffer cef-buffer))
-  "Replace BUFFER's pane and keep the other pane."
+  "Replace BUFFER's pane and keep the other panes."
   (unless (typep window 'cef-window)
     (return-from ffi-window-unshow-buffer (call-next-method)))
   (cond
-    ((and (split-view window) (eq buffer (split-view window)))
-     (let ((replacement (background-buffer)))
-       (ffi-window-clear-split window)
-       (setf (nyxt::split-buffer window) replacement)
-       (ffi-window-set-split window replacement (nyxt::split-ratio window))
-       (nyxt::apply-page-container window)))
-    ((and (nyxt::split-buffer window)
-          (eq buffer (nyxt::left-pane-buffer window)))
-     (let ((replacement (background-buffer)))
-       (when (and (current-view window)
-                  (find (current-view window) (cef:views window)))
-         (cef:remove-view window (current-view window) :kill-view-p nil))
-       (cef:add-content-view window replacement :side :page)
-       (setf (current-view window) replacement
-             (nyxt::left-pane-buffer window) replacement)
-       (cef:set-split-view window (split-view window)
-                           :ratio (nyxt::split-ratio window))
+    ((member buffer (nyxt::pane-buffers window))
+     (let* ((replacement (background-buffer))
+            (panes (substitute replacement buffer (nyxt::pane-buffers window))))
+       (setf (nyxt::pane-buffers window) panes)
+       (ffi-window-set-panes window panes (nyxt::pane-weights window))
        (nyxt::apply-page-container window)))
     ((eq buffer (buffer window))
      (ffi-window-set-buffer window (background-buffer) :focus nil)))
@@ -1688,26 +1756,15 @@ returns to the message loop."
                                   (buffer cef-buffer)
                                   &key (focus t))
   (cond
-    ((and (split-view window)
-          (or (eq buffer (split-view window))
-              (eq buffer (current-view window))
-              (eq buffer (nyxt::left-pane-buffer window))))
+    ((member buffer (nyxt::pane-buffers window))
      nil)
-    ((and (split-view window)
-          (eq (buffer window) (split-view window)))
-     (ffi-window-clear-split window)
-     (setf (nyxt::split-buffer window) buffer)
-     (ffi-window-set-split window buffer (nyxt::split-ratio window)))
-    ((nyxt::split-buffer window)
-     (when (and (current-view window)
-                (not (eq (current-view window) buffer)))
-       (cef:remove-view window (current-view window) :kill-view-p nil))
-     (unless (find buffer (cef:views window))
-       (cef:add-content-view window buffer :side :page))
-     (setf (current-view window) buffer
-           (nyxt::left-pane-buffer window) buffer)
-     (cef:set-split-view window (split-view window)
-                         :ratio (nyxt::split-ratio window)))
+    ((nyxt::pane-buffers window)
+     (let* ((focused (buffer window))
+            (index (or (position focused (nyxt::pane-buffers window)) 0))
+            (panes (copy-list (nyxt::pane-buffers window))))
+       (setf (nth index panes) buffer
+             (nyxt::pane-buffers window) panes)
+       (ffi-window-set-panes window panes (nyxt::pane-weights window))))
     (t
      (when (and (current-view window)
                 (not (eq (current-view window) buffer)))

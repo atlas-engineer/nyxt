@@ -122,6 +122,8 @@ This mode is a good candidate to be passed to `make-buffer'."
        "C-x 3" 'split-pane-vertically
        "C-x 0" 'close-split-pane
        "C-x o" 'focus-other-pane
+       "C-x }" 'widen-pane
+       "C-x {" 'narrow-pane
        "C-x 5 2" 'make-window
        "C-x 5 0" 'delete-current-window
        "C-x 5 1" 'delete-window
@@ -163,6 +165,8 @@ This mode is a good candidate to be passed to `make-buffer'."
        "C-w v" 'split-pane-vertically
        "C-w c" 'close-split-pane
        "C-w w" 'focus-other-pane
+       "C-w >" 'widen-pane
+       "C-w <" 'narrow-pane
        "C-w q" 'delete-current-window
        "C-w C-q" 'delete-window
        "y u" 'copy-url

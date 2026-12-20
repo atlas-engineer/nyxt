@@ -42,8 +42,8 @@ If the `:setter-p' option is non-nil, then a dummy setf method is defined."
                          (ignore-errors (ffi-buffer-delete panel))
                          (buffer-delete (id panel)))
                        (setf (panel-buffers window) '())
-                       (setf (left-pane-buffer window) nil
-                             (split-buffer window) nil)
+                       (setf (pane-buffers window) '()
+                             (pane-weights window) '())
                        (hooks:run-hook (window-delete-hook window) window)
                        (remhash (id window) windows)
                        (call-next-method)
@@ -154,12 +154,12 @@ Focusing a page pane makes that pane the buffer commands act on."))
 (define-ffi-generic ffi-window-split-supported-p (window)
   (:documentation "Return non-nil when WINDOW can show two page panes."))
 
-(define-ffi-generic ffi-window-set-split (window buffer ratio)
-  (:documentation "Show BUFFER as the right pane of WINDOW.
-RATIO is the left pane's share of the window width, in thousandths."))
+(define-ffi-generic ffi-window-set-panes (window buffers weights)
+  (:documentation "Show BUFFERS side by side in WINDOW.
+WEIGHTS are the relative widths, in the same order."))
 
 (define-ffi-generic ffi-window-clear-split (window)
-  (:documentation "Remove WINDOW's right pane and leave the left page."))
+  (:documentation "Return WINDOW to a single page view."))
 
 (define-ffi-generic ffi-window-unshow-buffer (window buffer)
   (:documentation "Stop showing BUFFER in WINDOW and leave BUFFER alive."))

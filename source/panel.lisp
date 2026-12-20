@@ -584,13 +584,13 @@ outer insets and uses a small inset on the edge that meets the other pane."
               (:right (incf right (max 0 (width panel)))))))
         (let ((left-inset (if (plusp left) left 12))
               (right-inset (if (plusp right) right 12)))
-          (cond
-            ((and (split-buffer window) (eq pane (split-buffer window)))
-             (values 12 6 (max 0 bottom) right-inset))
-            ((split-buffer window)
-             (values 12 left-inset (max 0 bottom) 6))
-            (t
-             (values 12 left-inset (max 0 bottom) right-inset)))))))
+          (let* ((panes (window-page-buffers window))
+                 (index (or (position pane panes) 0))
+                 (last (1- (length panes))))
+            (values 12
+                    (if (plusp index) 6 left-inset)
+                    (max 0 bottom)
+                    (if (< index last) 6 right-inset)))))))
 
 (-> page-adjacent-sides (window) (values boolean boolean &optional))
 (defun page-adjacent-sides (window)
@@ -1072,10 +1072,10 @@ The page, panels, prompt, status bar, and message bar all flash."
                         :width (screen-rect-width rect)
                         :height height))))
 
-(-> layout-screen-rects (t integer integer &key (:left-panels list) (:right-panels list) (:bars list) (:right-page t) (:split-x t))
+(-> layout-screen-rects (t integer integer &key (:left-panels list) (:right-panels list) (:bars list) (:right-page t) (:split-x t) (:pages list) (:weights list))
     (list-of screen-rect))
 (defun layout-screen-rects (page window-width window-height
-                            &key left-panels right-panels bars right-page split-x)
+                            &key left-panels right-panels bars right-page split-x pages weights)
   "Return the visible rectangles of PAGE, the side panels, and the bars.
 Panels are clipped to the area above the bars. PAGE fills what the panels leave.
 RIGHT-PAGE, when set, is the pane to the right of SPLIT-X."
@@ -1110,6 +1110,29 @@ RIGHT-PAGE, when set, is the pane to the right of SPLIT-X."
                                              :y 0
                                              :width (- right-edge cut)
                                              :height bottom)))))
+    (when (and pages (> (length pages) 1) page-rect)
+      (let* ((span (- right-edge left-edge))
+             (weights (or weights (make-list (length pages) :initial-element 1)))
+             (total (max 1 (reduce #'+ weights)))
+             (x left-edge)
+             (rects '()))
+        (loop for pane in pages
+              for weight in weights
+              for index from 0
+              for width = (if (= index (1- (length pages)))
+                              (- right-edge x)
+                              (max 1 (floor (* span weight) total)))
+              do (push (make-screen-rect :buffer pane :x x :y 0 :width width :height bottom)
+                       rects)
+                 (incf x width))
+        (setf page-rect nil
+              right-rect nil)
+        (return-from layout-screen-rects
+          (delete nil
+                  (append (nreverse rects)
+                          (mapcar (lambda (rect) (clip-rect-to-height rect bottom))
+                                  (append left-panels right-panels))
+                          bars)))))
     (delete nil
             (append (list page-rect right-rect)
                     (mapcar (lambda (rect) (clip-rect-to-height rect bottom))
@@ -1138,14 +1161,13 @@ RIGHT-PAGE, when set, is the pane to the right of SPLIT-X."
          (width (ffi-width window))
          (height (ffi-height window)))
     (if (and (integerp width) (integerp height) (plusp width) (plusp height))
-        (layout-screen-rects (or (left-pane-buffer window) (buffer window))
+        (layout-screen-rects (first (window-page-buffers window))
                              width height
                              :left-panels left
                              :right-panels right
                              :bars bars
-                             :right-page (split-buffer window)
-                             :split-x (when (split-buffer window)
-                                        (floor (* width (split-ratio window)) 1000)))
+                             :pages (window-page-buffers window)
+                             :weights (pane-weights window))
         (delete nil (append panel-rects bars)))))
 
 (-> screen-rect-contains-p (screen-rect integer integer) boolean)

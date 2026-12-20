@@ -462,7 +462,16 @@ The OPTIONS are the same as the command line options.
   ;; Nyxt extensions should be made accessible straight from the beginning,
   ;; e.g. before a script is run.
   (pushnew 'nyxt-source-registry asdf:*default-source-registries*)
-  (asdf:clear-configuration)
+  ;; `clear-configuration' drops the registry that found this checkout.
+  ;; ASDF then resolves Nyxt to the snapshot pinned in ocicl.csv.
+  (let ((loaded-source (ignore-errors (asdf:system-source-directory :nyxt))))
+    (asdf:clear-configuration)
+    (when (and loaded-source
+               (uiop:file-exists-p (merge-pathnames "nyxt.asd" loaded-source)))
+      (asdf:initialize-source-registry
+       `(:source-registry
+         (:directory ,loaded-source)
+         :inherit-configuration))))
   (let ((source-directory (files:expand *source-directory*)))
     (if (uiop:directory-exists-p source-directory)
         (set-nyxt-source-location source-directory)

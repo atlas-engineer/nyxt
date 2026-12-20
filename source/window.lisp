@@ -22,17 +22,14 @@ Should be redefined by the renderer."))
     (make-instance 'buffer)
     :documentation "The page buffer that commands act on.
 When the window is split, this is the focused pane.")
-   (left-pane-buffer
-    nil
+   (pane-buffers
+    '()
+    :documentation "Page buffers shown side by side, left to right.
+Empty while the window shows a single page.")
+   (pane-weights
+    '()
     :export nil
-    :documentation "The left page while the window is split vertically.")
-   (split-buffer
-    nil
-    :documentation "The right page while the window is split vertically.")
-   (split-ratio
-    500
-    :type integer
-    :documentation "Left pane share of the window width, in thousandths.")
+    :documentation "Relative widths of `pane-buffers', in the same order.")
    (active-prompt-buffers
     '()
     :export nil
@@ -135,8 +132,7 @@ The handlers take the window as argument."))
 (export-always 'window-page-buffers)
 (defun window-page-buffers (window)
   "Return the page buffers WINDOW is showing, left pane first."
-  (if (split-buffer window)
-      (remove nil (list (left-pane-buffer window) (split-buffer window)))
+  (or (pane-buffers window)
       (remove nil (list (buffer window)))))
 
 (export-always 'window-showing-buffer)
@@ -247,46 +243,102 @@ The handlers take the window as argument."))
       (enable-message-buffer window)
       (disable-message-buffer window)))
 
+(defun ensure-pane-row (window)
+  "Start WINDOW's pane row from the page it is already showing."
+  (unless (pane-buffers window)
+    (setf (pane-buffers window) (list (buffer window))
+          (pane-weights window) (list 1000)))
+  window)
+
+(defun apply-pane-layout (window)
+  "Show WINDOW's pane row."
+  (ffi-window-set-panes window (pane-buffers window) (pane-weights window))
+  window)
+
+(defun resize-focused-pane (window delta)
+  "Move DELTA weight from the neighboring pane into the focused pane."
+  (let* ((panes (pane-buffers window))
+         (index (position (buffer window) panes))
+         (neighbor (cond ((null index) nil)
+                         ((< (1+ index) (length panes)) (1+ index))
+                         ((plusp index) (1- index)))))
+    (unless neighbor
+      (echo "The window is not split.")
+      (return-from resize-focused-pane nil))
+    (let ((weights (copy-list (pane-weights window))))
+      (when (or (< (+ (nth index weights) delta) 150)
+                (< (- (nth neighbor weights) delta) 150))
+        (echo "The pane cannot change size.")
+        (return-from resize-focused-pane nil))
+      (incf (nth index weights) delta)
+      (decf (nth neighbor weights) delta)
+      (setf (pane-weights window) weights)
+      (apply-pane-layout window)
+      window)))
+
 (define-command split-pane-vertically ((window window))
-  "Split WINDOW into two panes side by side."
-  (cond
-    ((split-buffer window)
-     (echo "The window is already split.")
-     nil)
-    ((not (ffi-window-split-supported-p window))
-     (echo "Pane splits need the CEF renderer.")
-     nil)
-    (t
-     (let* ((left (buffer window))
-            (right (make-buffer :url (url left))))
-       (setf (left-pane-buffer window) left
-             (split-buffer window) right)
-       (ffi-window-set-split window right (split-ratio window))
-       (ffi-window-set-buffer window right)
-       right))))
+  "Split the focused pane and show a new pane to its right."
+  (unless (ffi-window-split-supported-p window)
+    (echo "Pane splits need the CEF renderer.")
+    (return-from split-pane-vertically nil))
+  (ensure-pane-row window)
+  (let* ((focused (buffer window))
+         (index (or (position focused (pane-buffers window)) 0))
+         (right (make-buffer :url (url focused)))
+         (panes (copy-list (pane-buffers window)))
+         (weights (copy-list (pane-weights window)))
+         (share (max 150 (floor (nth index weights) 2))))
+    (setf (nth index weights) (- (nth index weights) share))
+    (setf (pane-buffers window) (append (subseq panes 0 (1+ index))
+                                        (list right)
+                                        (subseq panes (1+ index)))
+          (pane-weights window) (append (subseq weights 0 (1+ index))
+                                        (list share)
+                                        (subseq weights (1+ index))))
+    (apply-pane-layout window)
+    (ffi-window-set-buffer window right)
+    right))
 
 (define-command close-split-pane ((window window))
-  "Close the focused pane and leave the other pane filling WINDOW."
-  (unless (split-buffer window)
+  "Close the focused pane and give its width to the pane beside it."
+  (unless (pane-buffers window)
     (echo "The window is not split.")
     (return-from close-split-pane nil))
   (let* ((focused (buffer window))
-         (remaining (if (eq focused (split-buffer window))
-                        (left-pane-buffer window)
-                        (split-buffer window))))
-    (ffi-window-clear-split window)
-    (setf (left-pane-buffer window) nil
-          (split-buffer window) nil)
-    (ffi-window-set-buffer window remaining)
-    remaining))
+         (index (or (position focused (pane-buffers window)) 0))
+         (panes (copy-list (pane-buffers window)))
+         (weights (copy-list (pane-weights window)))
+         (neighbor (if (plusp index) (1- index) 1)))
+    (incf (nth neighbor weights) (nth index weights))
+    (setf panes (append (subseq panes 0 index) (subseq panes (1+ index)))
+          weights (append (subseq weights 0 index) (subseq weights (1+ index))))
+    (if (= 1 (length panes))
+        (progn
+          (setf (pane-buffers window) '()
+                (pane-weights window) '())
+          (ffi-window-clear-split window))
+        (setf (pane-buffers window) panes
+              (pane-weights window) weights))
+    (ffi-window-set-buffer window (nth (if (plusp index) (1- index) 0) panes))
+    (when (pane-buffers window)
+      (apply-pane-layout window))
+    (buffer window)))
 
 (define-command focus-other-pane ((window window))
-  "Focus the other pane of WINDOW."
-  (unless (split-buffer window)
+  "Focus the next pane of WINDOW."
+  (unless (pane-buffers window)
     (echo "The window is not split.")
     (return-from focus-other-pane nil))
-  (let ((other (if (eq (buffer window) (split-buffer window))
-                   (left-pane-buffer window)
-                   (split-buffer window))))
+  (let* ((panes (pane-buffers window))
+         (index (or (position (buffer window) panes) 0))
+         (other (nth (mod (1+ index) (length panes)) panes)))
     (ffi-window-set-buffer window other)
     other))
+
+(define-command widen-pane ((window window))
+  "Make the focused pane wider."
+  (resize-focused-pane window 80))
+
+(define-command narrow-pane ((window window))
+  "Make the focused pane narrower."
+  (resize-focused-pane window -80))
