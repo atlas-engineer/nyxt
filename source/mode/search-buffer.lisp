@@ -260,6 +260,16 @@ truncated string, and ELLIPSIS is added at the boundary when needed."
                      (text-index-end match))))
             (:width 12))))
 
+(-> character-search-test (t) t)
+(defun character-search-test (test)
+  "Return the character comparison that matches TEST.
+`search' compares characters. `string-equal' and `string=' accept characters
+and cost more than `char-equal' and `char='. Whole-string checks keep TEST."
+  (let ((function (if (symbolp test) (fdefinition test) test)))
+    (cond ((eq function #'string-equal) #'char-equal)
+          ((eq function #'string=) #'char=)
+          (t test))))
+
 (defun search-contiguous (pattern str &key (found-pattern nil)
                                         (full-match-p nil)
                                         (test #'string=))
@@ -276,25 +286,26 @@ Note that only contiguous matches are considered.  For example:
 (search-contiguous \"match\" \"m a\" :found-pattern \"m\") -> NIL
 (search-contiguous \"match\" \"a\"   :found-pattern \"m\") -> (values \"ma\" (0 1))"
   (declare (type string pattern) (type string str))
-  (cond
-    ((or (str:empty? pattern) (str:empty? str)) nil)
-    ((string= "" (str:prefix (list found-pattern pattern)))
-     (error (format nil "~a isn't a prefix of ~a" found-pattern pattern)))
-    ((str:empty? found-pattern)
-     (loop with delta = (if full-match-p
-                            pattern
-                            (subseq pattern 0 (1- (length pattern))))
-           with len-str = (length str)
-           for i downfrom (min (length delta) (length str)) to 1
-           for beg = (search delta str :end1 i :start2 (- len-str i) :test test)
-           when beg
-             do (return (values (subseq delta 0 i) (list beg (+ beg i))))))
-    (t
-     (when-let* ((delta (sera:string-replace found-pattern pattern ""))
-                 (len-delta (min (length delta) (length str)))
-                 (beg (search delta str :end1 len-delta :end2 len-delta :test test)))
-       (values (str:concat found-pattern (subseq delta 0 len-delta))
-               (list beg (+ beg len-delta)))))))
+  (let ((test (character-search-test test)))
+    (cond
+      ((or (str:empty? pattern) (str:empty? str)) nil)
+      ((string= "" (str:prefix (list found-pattern pattern)))
+       (error (format nil "~a isn't a prefix of ~a" found-pattern pattern)))
+      ((str:empty? found-pattern)
+       (loop with delta = (if full-match-p
+                              pattern
+                              (subseq pattern 0 (1- (length pattern))))
+             with len-str = (length str)
+             for i downfrom (min (length delta) (length str)) to 1
+             for beg = (search delta str :end1 i :start2 (- len-str i) :test test)
+             when beg
+               do (return (values (subseq delta 0 i) (list beg (+ beg i))))))
+      (t
+       (when-let* ((delta (sera:string-replace found-pattern pattern ""))
+                   (len-delta (min (length delta) (length str)))
+                   (beg (search delta str :end1 len-delta :end2 len-delta :test test)))
+         (values (str:concat found-pattern (subseq delta 0 len-delta))
+                 (list beg (+ beg len-delta))))))))
 
 (defun search-all (pattern str &key (test #'string=))
   "Return all pairs of indices where PATTERN is found in STR.
@@ -304,6 +315,7 @@ qualifies as a match."
   (declare (type string pattern) (type string str))
   (unless (string-equal "" pattern)
     (loop with match-indices with len = (length pattern) with beg = 0
+          with test = (character-search-test test)
           while beg
           when (setf beg (search pattern str :start2 beg :test test))
             do (push (list beg (incf beg len)) match-indices)
@@ -349,7 +361,8 @@ Script, style, and other full-text elements are skipped, matching `search-docume
 A match that spans nodes can start in TEXT only then. TEST compares characters
 the same way `search-all' does."
   (let ((pattern-length (length pattern))
-        (text-length (length text)))
+        (text-length (length text))
+        (test (character-search-test test)))
     (when (and (> pattern-length 1) (plusp text-length))
       (loop for i from 1 below pattern-length
             thereis (and (<= i text-length)
