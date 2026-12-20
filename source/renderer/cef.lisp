@@ -560,7 +560,12 @@ the default height.")
    (pending-load-url
     nil
     :export nil
-    :documentation "URL of the navigation that is allowed to finish this buffer."))
+    :documentation "URL of the navigation that is allowed to finish this buffer.")
+   (renderer-timeout-p
+    nil
+    :export nil
+    :documentation "True after a synchronous renderer call waited out its timeout.
+Later calls return immediately until the next navigation."))
   (:export-class-name-p t)
   (:export-accessor-names-p t)
   (:metaclass user-class)
@@ -668,7 +673,8 @@ The generation rises here so a finish already in flight cannot mark this
 navigation done, including a reload of the same URL."
   (incf (load-generation buffer))
   (setf (pending-load-url buffer) (render-url url)
-        (nyxt::status buffer) :loading)
+        (nyxt::status buffer) :loading
+        (renderer-timeout-p buffer) nil)
   (clear-buffer-document-model buffer))
 
 (defun pending-load-p (buffer url generation)
@@ -969,18 +975,41 @@ A strict-mode evaluation throws if that assignment is the first use of the name.
                   (string-equal (j:get "localName" child) "html"))
           return (j:get "nodeId" child)))
 
-(defun cdp-document-html (contents)
-  "Return CONTENTS's document as HTML through CDP."
-  (cef:devtools-call contents "DOM.enable" "{}")
-  (when-let* ((document (cdp-decode (cef:devtools-call contents
-                                                      "DOM.getDocument"
-                                                      "{\"depth\":1}")))
+(defun renderer-call-timed-out-p (started)
+  "Whether a failed renderer call waited long enough to be a timeout."
+  (>= (/ (- (get-internal-real-time) started) internal-time-units-per-second)
+      20))
+
+(defun note-renderer-result (buffer started result)
+  "Remember BUFFER when a synchronous renderer call waited out its timeout.
+CEF gives up after 30 seconds. One such wait is enough: later calls on the
+same page return immediately until the next navigation."
+  (when (and (null result) (renderer-call-timed-out-p started))
+    (setf (renderer-timeout-p buffer) t))
+  result)
+
+(defun buffer-devtools-call (buffer method &optional params)
+  "Run DevTools METHOD on BUFFER and return the result JSON, or NIL.
+A buffer whose page already timed out is left alone."
+  (unless (renderer-timeout-p buffer)
+    (with-web-contents (contents buffer)
+      (let ((started (get-internal-real-time)))
+        (note-renderer-result
+         buffer started
+         (cef:devtools-call contents method (or params "")))))))
+
+(defun cdp-document-html (buffer)
+  "Return BUFFER's document as HTML through CDP."
+  (buffer-devtools-call buffer "DOM.enable" "{}")
+  (when-let* ((document (cdp-decode (buffer-devtools-call buffer
+                                                         "DOM.getDocument"
+                                                         "{\"depth\":1}")))
               (root (or (j:get "root" document) document))
               (node-id (cdp-html-node-id root))
               (html-result (cdp-decode
-                            (cef:devtools-call contents
-                                               "DOM.getOuterHTML"
-                                               (format nil "{\"nodeId\":~A}" node-id)))))
+                            (buffer-devtools-call buffer
+                                                  "DOM.getOuterHTML"
+                                                  (format nil "{\"nodeId\":~A}" node-id)))))
     (j:get "outerHTML" html-result)))
 
 (defun page-shadow-root-p (dom)
@@ -994,7 +1023,8 @@ megabytes of CDP JSON."
 
 (defun live-page-shadow-root-p (buffer)
   "Whether BUFFER's page has a shadow root other than the hint overlay."
-  (eq t (ps-eval :buffer buffer
+  (and (not (renderer-timeout-p buffer))
+       (eq t (ps-eval :buffer buffer
           (defun nyxt-page-shadow-p (root)
             (ps:dolist (node (ps:chain root (query-selector-all "*")))
               (when (and (ps:@ node shadow-root)
@@ -1004,31 +1034,35 @@ megabytes of CDP JSON."
                          (nyxt-page-shadow-p (ps:@ node shadow-root)))
                 (return-from nyxt-page-shadow-p t)))
             nil)
-          (nyxt-page-shadow-p document))))
+          (nyxt-page-shadow-p document)))))
 
 (defmethod ffi-buffer-document-model ((buffer cef-buffer))
   "Read BUFFER's document through CDP and return a plump tree.
 The HTML serialization is used for ordinary pages. A page with a shadow root
 is read as a pierced CDP tree so those nodes stay in the model."
-  (with-web-contents (contents buffer)
+  (when (cef:web-contents buffer)
     (if (live-page-shadow-root-p buffer)
         (progn
           (nyxt:ensure-live-nyxt-identifiers buffer)
-          (when-let ((json (cef:devtools-call contents
-                                              "DOM.getDocument"
-                                              "{\"depth\":-1,\"pierce\":true}")))
+          (when-let ((json (buffer-devtools-call buffer
+                                                 "DOM.getDocument"
+                                                 "{\"depth\":-1,\"pierce\":true}")))
             (nyxt/dom:cdp-document-parse json)))
-        (when-let ((html (cdp-document-html contents)))
+        (when-let ((html (cdp-document-html buffer)))
           (nyxt/dom:named-html-parse html)))))
 
 (defmethod ffi-buffer-evaluate-javascript ((buffer cef-buffer) javascript
                                            &optional world-name)
   (declare (ignore world-name))
-  (with-web-contents (contents buffer
-                      :else (warn "CEF buffer ~a has no web view; skipping JavaScript."
-                                  buffer))
-    (cef:execute-javascript-synchronous
-     contents (javascript-with-parenscript-register javascript))))
+  (unless (renderer-timeout-p buffer)
+    (with-web-contents (contents buffer
+                        :else (warn "CEF buffer ~a has no web view; skipping JavaScript."
+                                    buffer))
+      (let ((started (get-internal-real-time)))
+        (note-renderer-result
+         buffer started
+         (cef:execute-javascript-synchronous
+          contents (javascript-with-parenscript-register javascript)))))))
 
 (defmethod ffi-buffer-evaluate-javascript-async ((buffer cef-buffer) javascript
                                                  &optional world-name)
@@ -1339,26 +1373,26 @@ The page is first offered its own dark theme. Chromium then darkens a page
 that is still light, leaves photographs alone, and leaves an already dark
 page alone. Clearing VALUE restores the page without a reload."
   (ffi-buffer-set-background-color buffer (cef-dark-canvas-color value))
-  (with-web-contents (contents buffer)
+  (progn
     (if value
         (progn
           ;; Ask for the page's own dark theme first, so paint-time darkening
           ;; sees an already dark page and leaves that theme alone.
-          (cef:devtools-call
-           contents
+          (buffer-devtools-call
+           buffer
            "Emulation.setEmulatedMedia"
            "{\"features\":[{\"name\":\"prefers-color-scheme\",\"value\":\"dark\"}]}")
-          (cef:devtools-call
-           contents
+          (buffer-devtools-call
+           buffer
            "Emulation.setAutoDarkModeOverride"
            "{\"enabled\":true}"))
         (progn
-          (cef:devtools-call
-           contents
+          (buffer-devtools-call
+           buffer
            "Emulation.setAutoDarkModeOverride"
            "{\"enabled\":false}")
-          (cef:devtools-call
-           contents
+          (buffer-devtools-call
+           buffer
            "Emulation.setEmulatedMedia"
            "{\"features\":[]}"))))
   value)
