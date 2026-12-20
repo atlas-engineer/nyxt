@@ -111,6 +111,99 @@ two complementary ways: (1) the Lisp-side DOM (powered by `plump' and
   "Return a CSS selector that uniquely identifies MATCH."
   (format nil "span[nyxt-search-mark=\"~a\"]" (id match)))
 
+(defun search-match-mark-spec (match)
+  "Return the page coordinates MARK-MATCHES needs to wrap MATCH."
+  (list (id match)
+        (identifier-beg match)
+        (identifier-end match)
+        (node-index-beg match)
+        (node-index-end match)
+        (text-index-beg match)
+        (text-index-end match)))
+
+(defun mark-matches (matches)
+  "Mark MATCHES on their buffer in one page script.
+The live page is stamped once so each match can be found by `nyxt-identifier'.
+MATCHES are wrapped from last to first, so an earlier match keeps its child
+index after a later sibling is wrapped.
+
+The DOM is mutated by wrapping each match in a span element. When a match
+spans multiple text nodes, several span elements wrap that match.
+
+Style the spans with the CSS selector \"[nyxt-search-mark]\"."
+  (when matches
+    (let ((buffer (buffer (first matches)))
+          (specs (mapcar #'search-match-mark-spec (reverse matches))))
+      (nyxt:ensure-live-nyxt-identifiers buffer)
+      (ps-eval :buffer buffer
+        ;; StaticRange may improve performance at the cost of correctness.
+        (defun create-range () (ps:chain document (create-range)))
+
+        (defun create-match-element (value)
+          (let ((elem (ps:chain document (create-element "span"))))
+            (ps:chain elem (set-attribute "nyxt-search-mark" value))
+            elem))
+
+        (defun wrap (range new-parent) (ps:chain range (surround-contents new-parent)))
+
+        (defun test-node (node) (ps:chain (eq node this)))
+
+        (defun text-nodes-within-bounds (root node-beg node-end)
+          "Return text nodes under ROOT, bounded by NODE-BEG and NODE-END."
+          ;; No need to raise an error when node-beg/end don't descend from root
+          ;; since, in the particular context of `mark', it always holds true.
+          (let ((nodes '())
+                ;; Tersely written due to PS limitations.
+                ;; 4 means that only text nodes are collected by the generator.
+                ;; https://developer.mozilla.org/en-US/docs/Web/API/TreeWalker/whatToShow
+                (walker (ps:chain document (create-tree-walker root 4 null false))))
+            (loop for text-node = (ps:chain walker (next-node))
+                  while text-node
+                  do (ps:chain nodes (push text-node)))
+            (let ((beg (ps:chain nodes (find-index test-node node-beg)))
+                  (end (1+ (ps:chain nodes (find-last-index test-node node-end)))))
+              (setf nodes (ps:chain nodes (slice beg end))))))
+
+        (dolist (spec (ps:lisp (list 'quote specs)))
+          (let* ((id (ps:getprop spec 0))
+                 (elem-beg (nyxt/ps:qs-nyxt-id (ps:@ document body)
+                                               (ps:getprop spec 1)))
+                 (elem-end (nyxt/ps:qs-nyxt-id (ps:@ document body)
+                                               (ps:getprop spec 2)))
+                 (node-beg (ps:@ elem-beg child-nodes (ps:getprop spec 3)))
+                 (node-end (ps:@ elem-end child-nodes (ps:getprop spec 4)))
+                 (text-beg (ps:getprop spec 5))
+                 (text-end (ps:getprop spec 6))
+                 (range (create-range)))
+            (ps:chain range (set-start node-beg text-beg))
+            (ps:chain range (set-end node-end text-end))
+            (ps:try
+             ;; Errors when a node is partially selected by the Range.
+             ;; https://www.w3.org/TR/DOM-Level-2-Traversal-Range/ranges.html#td-partially-selected.
+             (wrap range (create-match-element id))
+             (:catch (error)
+               ;; If there are partially selected nodes, wrap each of the text nodes.
+               (let* ((root-elem (if (ps:chain elem-beg (contains node-end))
+                                     elem-beg
+                                     (ps:@ elem-end parent-element)))
+                      (nodes (text-nodes-within-bounds root-elem node-beg node-end)))
+                 (loop with last-index = (1- (ps:chain nodes length))
+                       for i from 0 to last-index
+                       do (cond ((= i 0)
+                                 (let ((range (create-range)))
+                                   (ps:chain range (select-node-contents node-beg))
+                                   (ps:chain range (set-start node-beg text-beg))
+                                   (wrap range (create-match-element id))))
+                                ((= i last-index)
+                                 (let ((range (create-range)))
+                                   (ps:chain range (select-node-contents node-end))
+                                   (ps:chain range (set-end node-end text-end))
+                                   (wrap range (create-match-element id))))
+                                (t
+                                 (let ((range (create-range)))
+                                   (ps:chain range (select-node-contents (ps:getprop nodes i)))
+                                   (wrap range (create-match-element id)))))))))))))))
+
 (defmethod mark ((match search-match))
   "Mark MATCH in its corresponding buffer.
 The live page is stamped first so the match can be found by `nyxt-identifier'.
@@ -120,74 +213,7 @@ some cases, when MATCH spans multiple text nodes, multiple span elements wrap
 MATCH.
 
 Style it via CSS selector \"[nyxt-search-mark]\"."
-  (nyxt:ensure-live-nyxt-identifiers (buffer match))
-  (ps-eval :async t :buffer (buffer match)
-    ;; StaticRange may improve performance at the cost of correctness.
-    (defun create-range () (ps:chain document (create-range)))
-
-    (defun create-match-element (value)
-      (let ((elem (ps:chain document (create-element "span"))))
-        (ps:chain elem (set-attribute "nyxt-search-mark" value))
-        elem))
-
-    (defun wrap (range new-parent) (ps:chain range (surround-contents new-parent)))
-
-    (defun test-node (node) (ps:chain (eq node this)))
-
-    (defun text-nodes-within-bounds (root node-beg node-end)
-      "Return text nodes under ROOT, bounded by NODE-BEG and NODE-END."
-      ;; No need to raise an error when node-beg/end don't descend from root
-      ;; since, in the particular context of `mark', it always holds true.
-      (let ((nodes '())
-            ;; Tersely written due to PS limitations.
-            ;; 4 means that only text nodes are collected by the generator.
-            ;; https://developer.mozilla.org/en-US/docs/Web/API/TreeWalker/whatToShow
-            (walker (ps:chain document (create-tree-walker root 4 null false))))
-        (loop for text-node = (ps:chain walker (next-node))
-              while text-node
-              do (ps:chain nodes (push text-node)))
-        (let ((beg (ps:chain nodes (find-index test-node node-beg)))
-              (end (1+ (ps:chain nodes (find-last-index test-node node-end)))))
-          (setf nodes (ps:chain nodes (slice beg end))))))
-
-    (let* ((id (ps:lisp (id match)))
-           (elem-beg (nyxt/ps:qs-nyxt-id (ps:@ document body)
-                                         (ps:lisp (identifier-beg match))))
-           (elem-end (nyxt/ps:qs-nyxt-id (ps:@ document body)
-                                         (ps:lisp (identifier-end match))))
-           (node-beg (ps:@ elem-beg child-nodes (ps:lisp (node-index-beg match))))
-           (node-end (ps:@ elem-end child-nodes (ps:lisp (node-index-end match))))
-           (text-beg (ps:lisp (text-index-beg match)))
-           (text-end (ps:lisp (text-index-end match)))
-           (range (create-range)))
-      (ps:chain range (set-start node-beg text-beg))
-      (ps:chain range (set-end node-end text-end))
-      (ps:try
-       ;; Errors when a node is partially selected by the Range.
-       ;; https://www.w3.org/TR/DOM-Level-2-Traversal-Range/ranges.html#td-partially-selected.
-       (wrap range (create-match-element id))
-       (:catch (error)
-         ;; If there are partially selected nodes, wrap each of the text nodes.
-         (let* ((root-elem (if (ps:chain elem-beg (contains node-end))
-                               elem-beg
-                               (ps:@ elem-end parent-element)))
-                (nodes (text-nodes-within-bounds root-elem node-beg node-end)))
-           (loop with last-index = (1- (ps:chain nodes length))
-                 for i from 0 to last-index
-                 do (cond ((= i 0)
-                           (let ((range (create-range)))
-                             (ps:chain range (select-node-contents node-beg))
-                             (ps:chain range (set-start node-beg text-beg))
-                             (wrap range (create-match-element id))))
-                          ((= i last-index)
-                           (let ((range (create-range)))
-                             (ps:chain range (select-node-contents node-end))
-                             (ps:chain range (set-end node-end text-end))
-                             (wrap range (create-match-element id))))
-                          (t
-                           (let ((range (create-range)))
-                             (ps:chain range (select-node-contents (ps:getprop nodes i)))
-                             (wrap range (create-match-element id))))))))))))
+  (mark-matches (list match)))
 
 (defmethod mark-alternate ((match search-match) &key (scroll t))
   "Mark MATCH and optionally SCROLL it into view.
@@ -440,13 +466,17 @@ MARK-P accepts the following values:
            (setf matches (nreverse matches)))
           ((integerp mark-p)
            (setf matches (nreverse matches))
-           (loop for match in (nreverse (sera:firstn mark-p matches))
-                 do (setf (marked-p match) t))
+           (let ((batch (sera:firstn mark-p matches)))
+             (mark-matches batch)
+             (dolist (match batch)
+               (setf (slot-value match 'marked-p) t)))
            matches)
           (t
-           (loop for match in matches
-                 do (setf (marked-p match) t))
-           (setf matches (nreverse matches))))))
+           (setf matches (nreverse matches))
+           (mark-matches matches)
+           (dolist (match matches)
+             (setf (slot-value match 'marked-p) t))
+           matches))))
 
 (define-command remove-search-marks (buffer)
   "Remove all search marks."
@@ -567,7 +597,9 @@ At any given time, only `maximum-marked-matches' matches are marked."
                               :test #'member)))
       (remove-search-marks (buffer source))
       (mapcar (lambda (match) (setf (marked-p match) nil)) matches)
-      (mapcar (lambda (match) (setf (marked-p match) t)) (nreverse match-batch)))))
+      (mark-matches match-batch)
+      (dolist (match match-batch)
+        (setf (slot-value match 'marked-p) t)))))
 
 (define-command search-buffer (buffer)
   "Search incrementally on BUFFER.
