@@ -668,39 +668,62 @@ register the functions that follow a page."
     (when (and symbol (fboundp symbol))
       (funcall symbol buffer))))
 
+(defvar *extension-tab-lock* (bt:make-lock "nyxt-cef-extension-tabs"))
+(defvar *extension-tab-requests* '())
+
+(defun drain-extension-tab-requests ()
+  "Handle extension requests in order, off CEF's UI thread.
+Install workers can request tabs while the first page is still being attached.
+Wait for Nyxt to finish selecting that page before replacing it."
+  (lpara:force (slot-value *browser* 'nyxt::startup-promise))
+  ;; Leave the current request at the head until it finishes.  A non-empty
+  ;; queue means there is already a worker, even during a call back into CEF.
+  (loop for request = (bt:with-lock-held (*extension-tab-lock*)
+                        (first *extension-tab-requests*))
+        do (with-protect ("Error handling extension tab: ~a" :condition)
+             (funcall request))
+        until (bt:with-lock-held (*extension-tab-lock*)
+                (pop *extension-tab-requests*)
+                (null *extension-tab-requests*))))
+
+(defun request-extension-tab (buffer data action)
+  "Run ACTION in the requested window and return its result to the extension."
+  (let ((request-id (assoc-value data :request-id))
+        (window-id (assoc-value data :window-id)))
+    (when (and request-id window-id)
+      (flet ((respond ()
+               (when (and (cef:web-contents buffer) (not (nyxt::dead-buffer-p buffer)))
+                 (let ((target nil))
+                   (unwind-protect
+                        (when-let ((window (find window-id (window-list) :key #'cef:id)))
+                          (setf target (funcall action window)))
+                     (uiop:symbol-call :cef :complete-extension-tab buffer request-id target))))))
+        (when (bt:with-lock-held (*extension-tab-lock*)
+                (prog1 (null *extension-tab-requests*)
+                  (setf *extension-tab-requests* (nconc *extension-tab-requests* (list #'respond)))))
+          (run-thread "extension-tabs" (drain-extension-tab-requests))))
+      t)))
+
 (defun open-extension-tab (buffer data)
   "Open the tab requested in DATA and return its native view to the extension."
-  (let ((url (safe-cef-uri (assoc-value data :url)))
-        (request-id (assoc-value data :request-id))
-        (disposition (assoc-value data :disposition))
-        (window (window buffer)))
-    (when (and window request-id (not (url-empty-p url)))
-      ;; The request arrives on CEF's UI thread.  Creating a view there would
-      ;; re-enter CEF.  Answer even when buffer creation fails.
-      (run-buffer-thread "open-extension-tab" buffer
-        (let ((target nil))
-          (unwind-protect
-               (let ((new-buffer (make-buffer :url url)))
-                 (when (string= disposition "foreground-tab")
-                   (ffi-window-set-buffer window new-buffer :focus t))
-                 (setf target new-buffer))
-            (uiop:symbol-call :cef :complete-extension-tab buffer request-id target))))
-      t)))
+  (let ((url (safe-cef-uri (assoc-value data :url))))
+    (unless (url-empty-p url)
+      (request-extension-tab
+       buffer data
+       (lambda (window)
+         (let ((new-buffer (make-buffer :url url)))
+           (when (equal (assoc-value data :disposition) "foreground-tab")
+             (ffi-window-set-buffer window new-buffer :focus t))
+           new-buffer))))))
 
 (defun activate-extension-tab (buffer data)
   "Select BUFFER in the window that owns its extension tab."
-  (let ((request-id (assoc-value data :request-id))
-        (window (find (assoc-value data :window-id) (window-list) :key #'cef:id)))
-    (when (and request-id window)
-      (run-buffer-thread "activate-extension-tab" buffer
-        (let ((selected nil))
-          (unwind-protect
-               (setf selected
-                     (if (find buffer (cef:views window))
-                         (ffi-focus-buffer buffer)
-                         (ffi-window-set-buffer window buffer :focus t)))
-            (uiop:symbol-call :cef :complete-extension-tab buffer request-id selected))))
-      t)))
+  (request-extension-tab
+   buffer data
+   (lambda (window)
+     (if (find buffer (cef:views window))
+         (ffi-focus-buffer buffer)
+         (ffi-window-set-buffer window buffer :focus t)))))
 
 (defmethod initialize-listeners ((buffer cef-buffer))
   (cef:add-listener buffer :focus
