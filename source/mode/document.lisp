@@ -543,32 +543,70 @@ The outline marks this heading, and `current-heading' returns it."
            (nyxt/dom:get-nyxt-id (element heading)))
       ""))
 
-(-> heading-offsets-script () string)
-(defun heading-offsets-script ()
+(defvar *heading-shadow-cache* (tg:make-weak-hash-table :test #'eq :weakness :key)
+  "Document model to whether that model contains a page shadow root.
+The model object changes when the page is read again.")
+
+(-> heading-model-shadow-root-p (buffer) boolean)
+(defun heading-model-shadow-root-p (buffer)
+  "Return true when BUFFER's document model contains a page shadow root.
+The hint overlay is ignored. A missing model keeps the shadow-root walk."
+  (let ((dom (document-model buffer)))
+    (if (null dom)
+        t
+        (multiple-value-bind (value found) (gethash dom *heading-shadow-cache*)
+          (if found
+              value
+              (setf (gethash dom *heading-shadow-cache*)
+                    (or (plusp (length (clss:select "shadow-root" dom)))
+                        (loop for node across (clss:select "[nyxt-shadow-root]" dom)
+                              thereis (not (string= (or (plump:attribute node "id") "")
+                                                    "nyxt-hints"))))))))))
+
+(-> heading-offsets-script (&optional boolean) string)
+(defun heading-offsets-script (&optional (shadow-roots-p t))
   "Return the script that reads scroll metrics and each heading's document Y.
 Document Y is the viewport top plus the scroll Y, so a heading stays put while
-the page scrolls. Headings are collected in document order, including shadow roots."
-  (ps:ps
-    ((lambda ()
-       (let* ((y (or (ps:@ window scroll-y) 0))
-              (element (or (ps:@ document scrolling-element)
-                           (ps:@ document document-element)))
-              (out (list y
-                         (or (ps:@ window inner-height) 0)
-                         (or (and element (ps:@ element scroll-height)) 0)))
-              (rows (array)))
-         (defun collect-root (root)
-           (ps:dolist (node (ps:chain root (query-selector-all
-                                            "h1, h2, h3, h4, h5, h6")))
-             (ps:chain rows (push (+ (ps:@ (ps:chain node (get-bounding-client-rect))
-                                           top)
-                                     y))))
-           (ps:dolist (host (ps:chain root (query-selector-all "*")))
-             (when (ps:@ host shadow-root)
-               (collect-root (ps:@ host shadow-root)))))
-         (collect-root document)
-         (ps:chain out (push rows))
-         out)))))
+the page scrolls. Headings are collected in document order. SHADOW-ROOTS-P
+includes headings inside shadow roots; the walk of every element is skipped
+when the document model has none."
+  (if shadow-roots-p
+      (ps:ps
+        ((lambda ()
+           (let* ((y (or (ps:@ window scroll-y) 0))
+                  (element (or (ps:@ document scrolling-element)
+                               (ps:@ document document-element)))
+                  (out (list y
+                             (or (ps:@ window inner-height) 0)
+                             (or (and element (ps:@ element scroll-height)) 0)))
+                  (rows (array)))
+             (defun collect-root (root)
+               (ps:dolist (node (ps:chain root (query-selector-all
+                                                "h1, h2, h3, h4, h5, h6")))
+                 (ps:chain rows (push (+ (ps:@ (ps:chain node (get-bounding-client-rect))
+                                               top)
+                                         y))))
+               (ps:dolist (host (ps:chain root (query-selector-all "*")))
+                 (when (ps:@ host shadow-root)
+                   (collect-root (ps:@ host shadow-root)))))
+             (collect-root document)
+             (ps:chain out (push rows))
+             out))))
+      (ps:ps
+        ((lambda ()
+           (let* ((y (or (ps:@ window scroll-y) 0))
+                  (element (or (ps:@ document scrolling-element)
+                               (ps:@ document document-element)))
+                  (rows (array)))
+             (ps:dolist (node (ps:chain document
+                                        (query-selector-all "h1, h2, h3, h4, h5, h6")))
+               (ps:chain rows (push (+ (ps:@ (ps:chain node (get-bounding-client-rect))
+                                             top)
+                                       y))))
+             (list y
+                   (or (ps:@ window inner-height) 0)
+                   (or (and element (ps:@ element scroll-height)) 0)
+                   rows)))))))
 
 (-> heading-offsets (buffer list) (or null cons))
 (defun heading-offsets (buffer ids)
@@ -576,7 +614,9 @@ the page scrolls. Headings are collected in document order, including shadow roo
 IDS is the heading list in document order. NIL when BUFFER is not finished loading."
   (when (or (not (slot-exists-p buffer 'nyxt::status))
             (eq (nyxt::status buffer) :finished))
-    (let ((value (ffi-buffer-evaluate-javascript buffer (heading-offsets-script))))
+    (let ((value (ffi-buffer-evaluate-javascript
+                  buffer
+                  (heading-offsets-script (heading-model-shadow-root-p buffer)))))
       (when (and (consp value) (realp (first value)))
         (append (subseq value 0 3)
                 (loop for position in (fourth value)
