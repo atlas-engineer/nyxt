@@ -687,6 +687,21 @@ register the functions that follow a page."
             (uiop:symbol-call :cef :complete-extension-tab buffer request-id target))))
       t)))
 
+(defun activate-extension-tab (buffer data)
+  "Select BUFFER in the window that owns its extension tab."
+  (let ((request-id (assoc-value data :request-id))
+        (window (find (assoc-value data :window-id) (window-list) :key #'cef:id)))
+    (when (and request-id window)
+      (run-buffer-thread "activate-extension-tab" buffer
+        (let ((selected nil))
+          (unwind-protect
+               (setf selected
+                     (if (find buffer (cef:views window))
+                         (ffi-focus-buffer buffer)
+                         (ffi-window-set-buffer window buffer :focus t)))
+            (uiop:symbol-call :cef :complete-extension-tab buffer request-id selected))))
+      t)))
+
 (defmethod initialize-listeners ((buffer cef-buffer))
   (cef:add-listener buffer :focus
                     (lambda (buffer event)
@@ -718,6 +733,7 @@ register the functions that follow a page."
                       (lambda (buffer data)
                         (open-url-from-tab buffer data)))
     (cef:add-listener buffer :open-extension-tab #'open-extension-tab)
+    (cef:add-listener buffer :activate-extension-tab #'activate-extension-tab)
     (cef:add-listener buffer :did-start-loading
                       (lambda (buffer data)
                         (setf (nyxt::status buffer) :loading)
