@@ -40,6 +40,10 @@ Each subdirectory that contains a manifest.json is loaded at startup.")
     ""
     :type string
     :documentation "Chromium extension id, from the manifest key or the directory path.")
+   (extension-action-p
+    nil
+    :type boolean
+    :documentation "Whether the manifest declares an action, with or without a popup.")
    (page
     ""
     :type string
@@ -345,6 +349,9 @@ The id is the first 16 bytes of SHA-256, written with the letters a through p."
                                (or (ignore-errors (truename directory))
                                    directory))
                         :extension-id (extension-id-for manifest directory)
+                        :extension-action-p
+                        (loop for key in '("action" "browser_action" "page_action")
+                              thereis (hash-table-p (j:get key manifest)))
                         :page (or (manifest-page manifest) "")))))))
 
 (-> extension-load-path (web-extension) (or null string))
@@ -1088,12 +1095,22 @@ for info in z.infolist():
   (when-let ((url-string (web-extension-url extension)))
     (ffi-buffer-load buffer (url url-string))))
 
+(-> web-extension-action-available-p (web-extension) boolean)
+(defun web-extension-action-available-p (extension)
+  "Return true when CEF can invoke EXTENSION's toolbar action."
+  ;; Older cl-cef releases only support navigating to an extension page.
+  (let ((supported-p (find-symbol "EXTENSION-ACTIONS-SUPPORTED-P" :cef)))
+    (and (extension-action-p extension)
+         (plusp (length (extension-id extension)))
+         supported-p (fboundp supported-p) (funcall supported-p))))
+
 (-> openable-web-extensions () list)
 (defun openable-web-extensions ()
-  "Return loaded extensions that have a page."
+  "Return loaded extensions that have an action or a page."
   (remove-if-not (lambda (extension)
                    (and (extension-loaded-p extension)
-                        (web-extension-url extension)))
+                        (or (web-extension-action-available-p extension)
+                            (web-extension-url extension))))
                  (listed-web-extensions)))
 
 (-> web-extension-named (string) (or null web-extension))
@@ -1112,7 +1129,7 @@ for info in z.infolist():
                                      :constructor extensions))))
 
 (define-command-global open-web-extension (buffer &optional extension)
-  "Open a web extension by name."
+  "Invoke EXTENSION on BUFFER or open its extension page."
   (handler-case
       (let ((extension (cond
                          ((web-extension-p extension) extension)
@@ -1124,6 +1141,12 @@ for info in z.infolist():
           ((not (extension-loaded-p extension))
            (echo "~a starts on the next launch." (extension-name extension))
            nil)
+          ((web-extension-action-available-p extension)
+           (if (uiop:symbol-call :cef :execute-extension-action buffer (extension-id extension))
+               (extension-name extension)
+               (progn
+                 (echo "~a is not available on this page." (extension-name extension))
+                 nil)))
           ((null (web-extension-url extension))
            (echo "~a has no page." (extension-name extension))
            nil)
