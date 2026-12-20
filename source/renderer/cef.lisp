@@ -1320,6 +1320,45 @@ if (exclude.some(match)) return;
     (cef:set-images-enabled contents value))
   value)
 
+(-> cef-dark-canvas-color (t) string)
+(defun cef-dark-canvas-color (enabled-p)
+  "Return the canvas color used while dark mode is ENABLED-P."
+  (if enabled-p
+      "#222222"
+      (if (and *browser* (theme *browser*))
+          (theme:background-color (theme *browser*))
+          "#ffffff")))
+
+(defmethod (setf ffi-buffer-dark-mode-enabled-p) (value (buffer cef-buffer))
+  "Darken BUFFER at paint time.
+The page is first offered its own dark theme. Chromium then darkens a page
+that is still light, leaves photographs alone, and leaves an already dark
+page alone. Clearing VALUE restores the page without a reload."
+  (ffi-buffer-set-background-color buffer (cef-dark-canvas-color value))
+  (with-web-contents (contents buffer)
+    (if value
+        (progn
+          ;; Ask for the page's own dark theme first, so paint-time darkening
+          ;; sees an already dark page and leaves that theme alone.
+          (cef:devtools-call
+           contents
+           "Emulation.setEmulatedMedia"
+           "{\"features\":[{\"name\":\"prefers-color-scheme\",\"value\":\"dark\"}]}")
+          (cef:devtools-call
+           contents
+           "Emulation.setAutoDarkModeOverride"
+           "{\"enabled\":true}"))
+        (progn
+          (cef:devtools-call
+           contents
+           "Emulation.setAutoDarkModeOverride"
+           "{\"enabled\":false}")
+          (cef:devtools-call
+           contents
+           "Emulation.setEmulatedMedia"
+           "{\"features\":[]}"))))
+  value)
+
 (defmethod ffi-buffer-blocked-hosts ((buffer cef-buffer))
   (blocked-hosts buffer))
 (defmethod (setf ffi-buffer-blocked-hosts) (hosts (buffer cef-buffer))

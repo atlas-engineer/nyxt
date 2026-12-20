@@ -379,6 +379,11 @@ Setf-able."))
   (:setter-p t)
   (:documentation "Return non-nil when images are displayed in BUFFER.
 Setf-able."))
+(define-ffi-generic ffi-buffer-dark-mode-enabled-p (buffer)
+  (:setter-p t)
+  (:documentation "Return non-nil when BUFFER darkens page content.
+Setf-able. A true value asks the page for its own dark theme, then darkens a
+page that is still light. A false value restores the page."))
 (define-ffi-generic ffi-buffer-blocked-hosts (buffer)
   (:setter-p t)
   (:documentation "Host names BUFFER refuses to load.
