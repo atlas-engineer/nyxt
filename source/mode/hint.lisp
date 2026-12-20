@@ -722,14 +722,47 @@ the page again."
          (setf (ps:@ window nyxt-hint-covering-boxes)
                (nyxt-hint-covering-boxes viewport))
          (ps:chain document body (append-child hints-parent))
-         (ps:dolist (element (nyxt/ps:rqsa document selector))
-           (let ((found (nyxt-hint-classify element right-align-p viewport)))
-             (cond
-               ((not found))
-               ((ps:@ found offscreen)
-                (ps:chain offscreen-elements (push element)))
-               (t
-                (ps:chain visible (push (ps:create :element element :anchor found)))))))
+         (let ((covers (ps:@ window nyxt-hint-covering-boxes))
+               (skip-below-p nil)
+               (ordered-p t)
+               (previous-top nil)
+               (viewport-bottom (ps:@ viewport bottom)))
+           ;; When CSS cannot cover a link and boxes stay in document order,
+           ;; every later candidate is below the viewport. offsetWidth and
+           ;; offsetHeight reject empty boxes without measuring the rest of a
+           ;; large page.
+           (setf skip-below-p
+                 (and (ps:chain *array (is-array covers))
+                      (= (ps:@ covers length) 0)
+                      (not (ps:chain document (query-selector "[nyxt-shadow-root]")))))
+           (ps:dolist (element (nyxt/ps:rqsa document selector))
+             (if (and skip-below-p
+                      ordered-p
+                      previous-top
+                      (>= previous-top viewport-bottom)
+                      (>= (ps:@ element offset-width) 3)
+                      (>= (ps:@ element offset-height) 3)
+                      (not (= (ps:@ element id) "nyxt-hints")))
+                 (ps:chain offscreen-elements (push element))
+                 (progn
+                   (when (and skip-below-p ordered-p)
+                     (let ((box (ps:chain element (get-bounding-client-rect))))
+                       (when (and (>= (ps:@ box width) 3)
+                                  (>= (ps:@ box height) 3))
+                         (if (and previous-top
+                                  (< (+ (ps:@ box top) 1) previous-top))
+                             (setf ordered-p nil)
+                             (setf previous-top
+                                   (if previous-top
+                                       (ps:chain *math (max previous-top (ps:@ box top)))
+                                       (ps:@ box top)))))))
+                   (let ((found (nyxt-hint-classify element right-align-p viewport)))
+                     (cond
+                       ((not found))
+                       ((ps:@ found offscreen)
+                        (ps:chain offscreen-elements (push element)))
+                       (t
+                        (ps:chain visible (push (ps:create :element element :anchor found))))))))))
          (setf (ps:@ window nyxt-hint-covering-boxes) nil))
        (let ((hint-strings (nyxt-hint-strings
                             (+ (length visible) (length offscreen-elements))
