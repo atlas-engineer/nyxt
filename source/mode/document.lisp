@@ -583,30 +583,49 @@ IDS is the heading list in document order. NIL when BUFFER is not finished loadi
                       repeat (length ids)
                       collect position))))))
 
+(defvar *heading-cache* (tg:make-weak-hash-table :test #'eq :weakness :key)
+  "Document model to the heading data built from that model.
+Each entry is (ELEMENT TEXT KEYWORDS). The model object changes when the page
+is read again, so a rebuilt model does not reuse the previous headings.")
+
+(defun heading-cache-data (dom)
+  "Return DOM's heading elements, text, and keywords, building them once."
+  (multiple-value-bind (data found) (gethash dom *heading-cache*)
+    (if found
+        data
+        (setf (gethash dom *heading-cache*)
+              (let ((elements (coerce (clss:ordered-select "h1, h2, h3, h4, h5, h6" dom)
+                                      'list)))
+                (loop for element in elements
+                      for keywords in (heading-keyword-lists elements)
+                      collect (list element (plump:text element) keywords)))))))
+
+(defun cached-headings (buffer dom)
+  "Return fresh heading objects for DOM, reusing the cached text and keywords."
+  (loop for (element text keywords) in (heading-cache-data dom)
+        collect (make-instance 'heading
+                               :inner-text text
+                               :element element
+                               :buffer buffer
+                               :keywords keywords)))
+
 (-> get-headings (&key (:buffer (or null buffer))) (values list (or null cons)))
 (defun get-headings (&key buffer)
   "Return the h1 through h6 headings of BUFFER.
 Each heading's scroll position is its document Y. The second value is the page
 metrics from that same read: scroll Y, view height, and scroll height, then
-one document Y per heading."
-  (when-let ((dom (and buffer (document-model buffer))))
-    (let ((elements (coerce (clss:ordered-select "h1, h2, h3, h4, h5, h6" dom)
-                            'list)))
-      (when elements
-        (let* ((headings (loop for element in elements
-                               for keywords in (heading-keyword-lists elements)
-                               collect (make-instance 'heading
-                                                      :inner-text (plump:text element)
-                                                      :element element
-                                                      :buffer buffer
-                                                      :keywords keywords)))
-               (offsets (heading-offsets buffer (mapcar #'heading-nyxt-id headings))))
-          (when offsets
-            (mapc (lambda (heading position)
-                    (setf (scroll-position heading) position))
-                  headings
-                  (nthcdr 3 offsets)))
-          (values headings offsets))))))
+one document Y per heading.
+Heading text and keywords are reused until BUFFER's document model is rebuilt.
+Scroll positions are measured again on every call."
+  (when-let* ((dom (and buffer (document-model buffer)))
+              (headings (cached-headings buffer dom)))
+    (let ((offsets (heading-offsets buffer (mapcar #'heading-nyxt-id headings))))
+      (when offsets
+        (mapc (lambda (heading position)
+                (setf (scroll-position heading) position))
+              headings
+              (nthcdr 3 offsets)))
+      (values headings offsets))))
 
 (-> current-heading (buffer) (maybe heading))
 (defun current-heading (buffer)
