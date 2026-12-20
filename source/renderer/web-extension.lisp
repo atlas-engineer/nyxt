@@ -505,12 +505,13 @@ which CEF 150 still honors for unpacked directories."
 (defun listed-web-extensions ()
   "Return installed extensions, plus any loaded from outside the data directory."
   (let* ((on-disk (disk-web-extensions))
-         (external (remove-if (lambda (loaded)
-                                (find (path loaded) on-disk
+         ;; SORT must not share a list tail with the browser's registry.
+         (external (loop for loaded in (web-extensions *browser*)
+                         unless (find (path loaded) on-disk
                                       :key #'path
-                                      :test #'uiop:pathname-equal))
-                              (web-extensions *browser*))))
-    (sort (append on-disk external) #'string-lessp :key #'extension-name)))
+                                      :test #'uiop:pathname-equal)
+                           collect loaded)))
+    (sort (nconc on-disk external) #'string-lessp :key #'extension-name)))
 
 (-> symbolic-link-p (pathname) boolean)
 (defun symbolic-link-p (path)
