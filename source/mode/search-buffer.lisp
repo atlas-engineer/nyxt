@@ -10,16 +10,12 @@
   ((visible-in-status-p nil)
    (style
     (theme:themed-css (theme *browser*)
-      `("span[nyxt-search-mark]"
-        :background-color ,theme:secondary-color !important
-        :color ,theme:on-secondary-color !important
-        :border-radius 2px
-        :z-index #.(1- (expt 2 31)))
-      `("span[nyxt-search-mark].nyxt-current-search-mark"
-        :background-color ,theme:highlight-color !important)
-      '(:keyframes "mark"
-                   (0% :background-position 0 0%)
-                   (100% :background-position 0 100%)))
+      `("::highlight(nyxt-search)"
+        :background-color ,theme:secondary-color
+        :color ,theme:on-secondary-color)
+      `("::highlight(nyxt-current-search)"
+        :background-color ,theme:highlight-color
+        :color ,theme:on-secondary-color))
     :documentation "The style of the search overlays.")
    (keyscheme-map
     (define-keyscheme-map "search-buffer-mode" ()
@@ -108,11 +104,12 @@ two complementary ways: (1) the Lisp-side DOM (powered by `plump' and
   (setf (slot-value match 'marked-p) value))
 
 (defmethod css-selector ((match search-match))
-  "Return a CSS selector that uniquely identifies MATCH."
-  (format nil "span[nyxt-search-mark=\"~a\"]" (id match)))
+  "Return the highlight name that marks MATCH."
+  (declare (ignore match))
+  "nyxt-search")
 
 (defun search-match-mark-spec (match)
-  "Return the page coordinates MARK-MATCHES needs to wrap MATCH."
+  "Return the page coordinates MARK-MATCHES needs to highlight MATCH."
   (list (id match)
         (identifier-beg match)
         (identifier-end match)
@@ -122,98 +119,59 @@ two complementary ways: (1) the Lisp-side DOM (powered by `plump' and
         (text-index-end match)))
 
 (defun mark-matches (matches)
-  "Mark MATCHES on their buffer in one page script.
+  "Highlight MATCHES on their buffer without changing the page DOM.
 The live page is stamped once so each match can be found by `nyxt-identifier'.
-MATCHES are wrapped from last to first, so an earlier match keeps its child
-index after a later sibling is wrapped.
+A match that spans several text nodes is one range.
 
-The DOM is mutated by wrapping each match in a span element. When a match
-spans multiple text nodes, several span elements wrap that match.
-
-Style the spans with the CSS selector \"[nyxt-search-mark]\"."
+Style the ranges with the CSS highlight `nyxt-search'."
   (when matches
     (let ((buffer (buffer (first matches)))
-          (specs (mapcar #'search-match-mark-spec (reverse matches))))
+          (specs (mapcar #'search-match-mark-spec matches)))
       (nyxt:ensure-live-nyxt-identifiers buffer)
       (ps-eval :buffer buffer
-        ;; StaticRange may improve performance at the cost of correctness.
-        (defun create-range () (ps:chain document (create-range)))
-
-        (defun create-match-element (value)
-          (let ((elem (ps:chain document (create-element "span"))))
-            (ps:chain elem (set-attribute "nyxt-search-mark" value))
-            elem))
-
-        (defun wrap (range new-parent) (ps:chain range (surround-contents new-parent)))
-
-        (defun test-node (node) (ps:chain (eq node this)))
-
-        (defun text-nodes-within-bounds (root node-beg node-end)
-          "Return text nodes under ROOT, bounded by NODE-BEG and NODE-END."
-          ;; No need to raise an error when node-beg/end don't descend from root
-          ;; since, in the particular context of `mark', it always holds true.
-          (let ((nodes '())
-                ;; Tersely written due to PS limitations.
-                ;; 4 means that only text nodes are collected by the generator.
-                ;; https://developer.mozilla.org/en-US/docs/Web/API/TreeWalker/whatToShow
-                (walker (ps:chain document (create-tree-walker root 4 null false))))
-            (loop for text-node = (ps:chain walker (next-node))
-                  while text-node
-                  do (ps:chain nodes (push text-node)))
-            (let ((beg (ps:chain nodes (find-index test-node node-beg)))
-                  (end (1+ (ps:chain nodes (find-last-index test-node node-end)))))
-              (setf nodes (ps:chain nodes (slice beg end))))))
-
-        (dolist (spec (ps:lisp (list 'quote specs)))
-          (let* ((id (ps:getprop spec 0))
-                 (elem-beg (nyxt/ps:qs-nyxt-id (ps:@ document body)
+        (defun match-range (spec)
+          (let* ((elem-beg (nyxt/ps:qs-nyxt-id (ps:@ document body)
                                                (ps:getprop spec 1)))
                  (elem-end (nyxt/ps:qs-nyxt-id (ps:@ document body)
                                                (ps:getprop spec 2)))
-                 (node-beg (ps:@ elem-beg child-nodes (ps:getprop spec 3)))
-                 (node-end (ps:@ elem-end child-nodes (ps:getprop spec 4)))
-                 (text-beg (ps:getprop spec 5))
-                 (text-end (ps:getprop spec 6))
-                 (range (create-range)))
-            (ps:chain range (set-start node-beg text-beg))
-            (ps:chain range (set-end node-end text-end))
-            (ps:try
-             ;; Errors when a node is partially selected by the Range.
-             ;; https://www.w3.org/TR/DOM-Level-2-Traversal-Range/ranges.html#td-partially-selected.
-             (wrap range (create-match-element id))
-             (:catch (error)
-               ;; If there are partially selected nodes, wrap each of the text nodes.
-               (let* ((root-elem (if (ps:chain elem-beg (contains node-end))
-                                     elem-beg
-                                     (ps:@ elem-end parent-element)))
-                      (nodes (text-nodes-within-bounds root-elem node-beg node-end)))
-                 (loop with last-index = (1- (ps:chain nodes length))
-                       for i from 0 to last-index
-                       do (cond ((= i 0)
-                                 (let ((range (create-range)))
-                                   (ps:chain range (select-node-contents node-beg))
-                                   (ps:chain range (set-start node-beg text-beg))
-                                   (wrap range (create-match-element id))))
-                                ((= i last-index)
-                                 (let ((range (create-range)))
-                                   (ps:chain range (select-node-contents node-end))
-                                   (ps:chain range (set-end node-end text-end))
-                                   (wrap range (create-match-element id))))
-                                (t
-                                 (let ((range (create-range)))
-                                   (ps:chain range (select-node-contents (ps:getprop nodes i)))
-                                   (wrap range (create-match-element id)))))))))))))))
+                 (range (ps:chain document (create-range))))
+            (when (and elem-beg elem-end)
+              (let ((node-beg (ps:@ elem-beg child-nodes (ps:getprop spec 3)))
+                    (node-end (ps:@ elem-end child-nodes (ps:getprop spec 4))))
+                (when (and node-beg node-end)
+                  (ps:chain range (set-start node-beg (ps:getprop spec 5)))
+                  (ps:chain range (set-end node-end (ps:getprop spec 6)))
+                  range)))))
+        (let ((highlight (ps:new (|Highlight|))))
+          (dolist (spec (ps:lisp (list 'quote specs)))
+            (let ((range (match-range spec)))
+              (when range
+                (ps:chain highlight (add range)))))
+          (ps:chain (ps:getprop window "CSS") highlights (set "nyxt-search" highlight))
+          (ps:chain (ps:getprop window "CSS") highlights (delete "nyxt-current-search")))))))
 
 (defmethod mark ((match search-match))
   "Mark MATCH in its corresponding buffer.
 The live page is stamped first so the match can be found by `nyxt-identifier'.
-
-The DOM is mutated via Javascript by wrapping MATCH around a span element.  In
-some cases, when MATCH spans multiple text nodes, multiple span elements wrap
-MATCH.
-
-Style it via CSS selector \"[nyxt-search-mark]\"."
-  (mark-matches (list match)))
+The page DOM is left unchanged. Style the range with the CSS highlight
+`nyxt-search'."
+  (nyxt:ensure-live-nyxt-identifiers (buffer match))
+  (ps-eval :buffer (buffer match)
+    (let* ((elem-beg (nyxt/ps:qs-nyxt-id (ps:@ document body)
+                                         (ps:lisp (identifier-beg match))))
+           (elem-end (nyxt/ps:qs-nyxt-id (ps:@ document body)
+                                         (ps:lisp (identifier-end match))))
+           (range (ps:chain document (create-range)))
+           (highlight (or (ps:chain (ps:getprop window "CSS") highlights (get "nyxt-search"))
+                          (ps:new (|Highlight|)))))
+      (when (and elem-beg elem-end)
+        (let ((node-beg (ps:@ elem-beg child-nodes (ps:lisp (node-index-beg match))))
+              (node-end (ps:@ elem-end child-nodes (ps:lisp (node-index-end match)))))
+          (when (and node-beg node-end)
+            (ps:chain range (set-start node-beg (ps:lisp (text-index-beg match))))
+            (ps:chain range (set-end node-end (ps:lisp (text-index-end match))))
+            (ps:chain highlight (add range))
+            (ps:chain (ps:getprop window "CSS") highlights (set "nyxt-search" highlight))))))))
 
 (defmethod mark-alternate ((match search-match) &key (scroll t))
   "Mark MATCH and optionally SCROLL it into view.
@@ -221,28 +179,45 @@ Style it via CSS selector \"[nyxt-search-mark]\"."
 Differs from `mark' in the sense that is allows for a more refined styling.
 This is particularly useful when MATCH needs to stand out from others matches.
 
-Style it via CSS selector \".nyxt-current-search-mark\"."
+Style it with the CSS highlight `nyxt-current-search'."
+  (nyxt:ensure-live-nyxt-identifiers (buffer match))
   (ps-eval :buffer (buffer match)
-    ;; Note that multiple span elements may feature class
-    ;; .nyxt-current-search-mark.  I.e., to a single match may correspond
-    ;; several span elements.
-    (ps:dolist (elem (nyxt/ps:qsa (ps:@ document body)
-                                  "span[nyxt-search-mark].nyxt-current-search-mark"))
-      (ps:chain elem class-list (remove "nyxt-current-search-mark")))
-    (let ((match-selector (ps:lisp (css-selector match))))
-      (ps:dolist (elem (nyxt/ps:qsa (ps:@ document body) match-selector))
-        (ps:chain elem class-list (add "nyxt-current-search-mark")))
-      (when (ps:lisp scroll)
-        (let ((match (nyxt/ps:qs (ps:@ document body) match-selector)))
-          (when match
-            (ps:chain match (scroll-into-view (ps:create block "center")))
-            (ps:chain match parent-element (focus))))))))
+    (let* ((elem-beg (nyxt/ps:qs-nyxt-id (ps:@ document body)
+                                         (ps:lisp (identifier-beg match))))
+           (elem-end (nyxt/ps:qs-nyxt-id (ps:@ document body)
+                                         (ps:lisp (identifier-end match))))
+           (range (ps:chain document (create-range))))
+      (when (and elem-beg elem-end)
+        (let ((node-beg (ps:@ elem-beg child-nodes (ps:lisp (node-index-beg match))))
+              (node-end (ps:@ elem-end child-nodes (ps:lisp (node-index-end match)))))
+          (when (and node-beg node-end)
+            (ps:chain range (set-start node-beg (ps:lisp (text-index-beg match))))
+            (ps:chain range (set-end node-end (ps:lisp (text-index-end match))))
+            (let ((highlight (ps:new (|Highlight| range))))
+              (setf (ps:@ highlight priority) 1)
+              (ps:chain (ps:getprop window "CSS") highlights
+                        (set "nyxt-current-search" highlight)))
+            (when (ps:lisp scroll)
+              (let ((element (if (eql (ps:@ node-beg node-type) 1)
+                                 node-beg
+                                 (ps:@ node-beg parent-element))))
+                (when element
+                  (ps:chain element (scroll-into-view (ps:create block "center")))
+                  (ps:chain element (focus)))))))))))
 
 (defmethod invisible-p ((match search-match))
   "Whether MATCH is invisible in its corresponding buffer."
   (ps-eval :buffer (buffer match)
-    (let ((elem (nyxt/ps:qs (ps:@ document body) (ps:lisp (css-selector match)))))
-          (and elem (nyxt/ps:element-invisible-p elem)))))
+    (let* ((elem-beg (nyxt/ps:qs-nyxt-id (ps:@ document body)
+                                         (ps:lisp (identifier-beg match))))
+           (node-beg (and elem-beg
+                          (ps:@ elem-beg child-nodes
+                                (ps:lisp (node-index-beg match)))))
+           (element (and node-beg
+                         (if (eql (ps:@ node-beg node-type) 1)
+                             node-beg
+                             (ps:@ node-beg parent-element)))))
+      (and element (nyxt/ps:element-invisible-p element)))))
 
 ;; More powerful than sera:ellipsize or str:shorten.
 ;; TODO Add tests.
@@ -481,13 +456,8 @@ MARK-P accepts the following values:
 (define-command remove-search-marks (buffer)
   "Remove all search marks."
   (ps-eval :buffer buffer
-    (dolist (match (nyxt/ps:qsa (ps:@ document body) "span[nyxt-search-mark]"))
-      (let ((parent (ps:chain match parent-element)))
-        (ps:chain match (insert-adjacent-h-t-m-l "beforebegin"
-                                                 (ps:@ match inner-h-t-m-l)))
-        (ps:chain match (remove))
-        ;; Ensure text nodes aren't empty and adjacent ones are concatenated.
-        (ps:chain parent (normalize))))))
+    (ps:chain (ps:getprop window "CSS") highlights (delete "nyxt-search"))
+    (ps:chain (ps:getprop window "CSS") highlights (delete "nyxt-current-search"))))
 
 (defun maybe-remove-search-marks (buffer)
   (unless (keep-search-marks-p buffer) (remove-search-marks buffer)))

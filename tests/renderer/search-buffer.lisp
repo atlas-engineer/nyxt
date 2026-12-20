@@ -39,11 +39,10 @@
              (let ((dom (plump:parse (ffi-buffer-get-document buffer))))
                (plump:serialize (alex:first-elt (clss:select "body" dom)) nil)))
            (count-matches (buffer)
-             ;; Multiple spans may correspond to a single match.
-             (let ((matches (clss:select "span[nyxt-search-mark]"
-                              (document-model buffer))))
-               (parse-integer (plump:attribute (alex:last-elt matches)
-                                               "nyxt-search-mark"))))
+             (or (ffi-buffer-evaluate-javascript
+                  buffer
+                  "(() => { const highlight = CSS.highlights.get('nyxt-search'); return highlight ? highlight.size : 0; })()")
+                 0))
            (assert-match-count (buffer pattern expected-count)
              (ffi-buffer-reload buffer)
              (sleep 0.5)

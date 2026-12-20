@@ -83,7 +83,8 @@
 (defun search-mark-count (&optional (buffer (current-page)))
   (or (ignore-errors
        (nyxt:ps-eval :buffer buffer
-         (ps:@ (nyxt/ps:qsa document "[nyxt-search-mark]") length)))
+         (let ((highlight (ps:chain (ps:getprop window "CSS") highlights (get "nyxt-search"))))
+           (if highlight (ps:@ highlight size) 0))))
       0))
 
 (defun wait-for-text (text &key (buffer (current-page)) (timeout 20))
