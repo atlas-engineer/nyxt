@@ -586,10 +586,24 @@ to the user, however the " (:code ":after") " method is reserved to the Nyxt
 core to finalize the instance."))
 
       (:nsection :title "Extensions"
-        (:p "To install an extension, copy inside the "
-            (:nxref :variable '*extensions-directory*) " (default to "
-            (:code "~/.local/share/nyxt/extensions")").")
-        (:p "Extensions are regular Common Lisp systems."))
+        (:p "Nyxt extensions are Common Lisp systems. To install one, copy it into "
+            (:nxref :variable '*extensions-directory*) " (by default "
+            (:code "~/.local/share/nyxt/extensions") ").")
+        (when-let* ((cef (find-package :nyxt/renderer/cef))
+                    (install-command (find-symbol "INSTALL-WEB-EXTENSION" cef))
+                    (open-command (find-symbol "OPEN-WEB-EXTENSION" cef))
+                    (list-command (find-symbol "LIST-WEB-EXTENSIONS" cef)))
+          (:nsection :title "Chromium web extensions"
+            (:p "With the CEF renderer, run "
+                (:nxref :command install-command :command-key-p nil)
+                " and select a .crx file, a .zip archive or an unpacked extension directory. "
+                "Restart Nyxt to load the extension.")
+            (:p "To use an extension on the current page, run "
+                (:nxref :command open-command :command-key-p nil)
+                " and choose the extension. This works like clicking its toolbar button in Chromium. "
+                "On builds without toolbar support, Nyxt opens the extension's page if it has one.")
+            (:p "To see or remove installed extensions, run "
+                (:nxref :command list-command :command-key-p nil) "."))))
 
       (:nsection :title "Blocking ads using AdBlock rules"
         (:p "With WebkitGTK backend you can use "
