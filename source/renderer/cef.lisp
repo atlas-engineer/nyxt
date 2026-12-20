@@ -670,6 +670,8 @@ register the functions that follow a page."
 
 (defvar *extension-tab-lock* (bt:make-lock "nyxt-cef-extension-tabs"))
 (defvar *extension-tab-requests* '())
+(defvar *extension-tab-window* nil
+  "The window that requested a new tab, even if focus has since moved.")
 
 (defun drain-extension-tab-requests ()
   "Handle extension requests in order, off CEF's UI thread.
@@ -711,7 +713,8 @@ Wait for Nyxt to finish selecting that page before replacing it."
       (request-extension-tab
        buffer data
        (lambda (window)
-         (let ((new-buffer (make-buffer :url url)))
+         (let* ((*extension-tab-window* window)
+                (new-buffer (make-buffer :url url)))
            (when (equal (assoc-value data :disposition) "foreground-tab")
              (ffi-window-set-buffer window new-buffer :focus t))
            new-buffer))))))
@@ -817,19 +820,30 @@ Wait for Nyxt to finish selecting that page before replacing it."
   buffer)
 
 (defmethod ffi-buffer-initialize-foreign-object ((buffer cef-buffer))
-  (let ((url (if (and (slot-boundp buffer 'url)
-                      (url buffer)
-                      (not (url-empty-p (url buffer))))
-                 (render-url (url buffer))
-                 "about:blank")))
+  ;; A document_start script can ask its worker for this tab before
+  ;; `make-buffer' returns. Register the blank view before `ffi-buffer-load'.
+  (let* ((register (and *browser* (web-buffer-p buffer)
+                        (not (cef:isolated-context-p buffer))
+                        (web-extensions *browser*)
+                        (find-symbol "REGISTER-EXTENSION-TAB" :cef)))
+         (window (and register (fboundp register)
+                      (or *extension-tab-window* (current-window))))
+         (url (if (and (not window)
+                       (slot-boundp buffer 'url)
+                       (url buffer)
+                       (not (url-empty-p (url buffer))))
+                  (render-url (url buffer))
+                  "about:blank")))
     (cef:ensure-view buffer :url url :background-color (canvas-color buffer))
     (when (or (auxiliary-buffer-p buffer)
               (panel-buffer-p buffer))
-      (cef:set-background-color buffer 0)))
-  (unless (listeners-p buffer)
-    (initialize-listeners buffer)
-    (initialize-window-open-handler buffer)
-    (setf (listeners-p buffer) t))
+      (cef:set-background-color buffer 0))
+    (unless (listeners-p buffer)
+      (initialize-listeners buffer)
+      (initialize-window-open-handler buffer)
+      (setf (listeners-p buffer) t))
+    (when window
+      (funcall register window buffer)))
   (when (and *browser* (web-buffer-p buffer))
     (setf (ffi-buffer-smooth-scrolling-enabled-p buffer) (smooth-scrolling buffer))
     (setf (ffi-buffer-cookie-policy buffer) (default-cookie-policy *browser*)))
