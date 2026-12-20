@@ -6,6 +6,9 @@
 (defvar *command-list* '()
   "The list of known commands, for internal use only.")
 
+(defvar *command-list-generation* 0
+  "Incremented whenever `*command-list*' changes.")
+
 (define-class command (standard-generic-function)
   ((visibility
     :mode
@@ -69,7 +72,8 @@ These specializations are reserved to the user."))
     ;; Overwrite previous command:
     (setf *command-list* (delete (closer-mop:generic-function-name command) *command-list*
                                  :key #'closer-mop:generic-function-name))
-    (push command *command-list*)))
+    (push command *command-list*)
+    (incf *command-list-generation*)))
 
 (defmethod initialize-instance :after ((command command) &key lambda-expression &allow-other-keys)
   (initialize-command command lambda-expression))
@@ -178,6 +182,7 @@ commands without polluting Nyxt packages."
 Any function or macro definition of NAME is also removed,
 regardless of whether NAME is defined as a command."
   (setf *command-list* (delete name *command-list* :key #'name))
+  (incf *command-list-generation*)
   (fmakunbound name))
 
 (-> list-all-maybe-subpackages () (list-of types:package-designator))
@@ -261,6 +266,22 @@ See `sym:package-symbols'."
 (sym:define-symbol-type command (function)
   (command-p (ignore-errors (symbol-function sym:%symbol%))))
 
+(defvar *mode-command-packages* (make-hash-table :test #'eq)
+  "Packages whose commands belong to a mode symbol, including parent modes.")
+
+(defun mode-command-packages (mode-symbol)
+  "Return the packages whose commands MODE-SYMBOL lists.
+The result is cached. Parent mode packages are included."
+  (or (gethash mode-symbol *mode-command-packages*)
+      (setf (gethash mode-symbol *mode-command-packages*)
+            (let ((packages (list (symbol-package mode-symbol))))
+              (dolist (superclass (mopu:superclasses mode-symbol))
+                (let ((name (class-name superclass)))
+                  (when (funcall (symbol-function (find-symbol "MODE-SYMBOL-P" :nsymbols))
+                                 name)
+                    (pushnew (symbol-package name) packages :test #'eq))))
+              packages))))
+
 (defun list-commands (&key global-p mode-symbols)
   "List commands.
 Commands are instances of the `command' class.
@@ -270,22 +291,16 @@ commands. Additionally, list all commands within the Nyxt package.
 With MODE-SYMBOLS and GLOBAL-P, include global commands."
   ;; TODO: Make sure we list commands of inherited modes.
   (if mode-symbols
-      (lpara:premove-if
-       (lambda (command)
-         (and (or (not global-p)
-                  (not (eq :global (visibility command))))
-              (notany
-               (lambda (mode-symbol)
-                 (or (eq (symbol-package (name command))
-                         (symbol-package mode-symbol))
-                     (member
-                      (symbol-package (name command))
-                      (mapcar #'symbol-package
-                              (sera:filter (symbol-function (uiop:safe-read-from-string "sym:mode-symbol-p"
-                                                                                        :package :nyxt))
-                                           (mapcar #'class-name (mopu:superclasses mode-symbol)))))))
-               mode-symbols)))
-       *command-list*)
+      (let ((packages (make-hash-table :test #'eq)))
+        (dolist (mode-symbol mode-symbols)
+          (dolist (package (mode-command-packages mode-symbol))
+            (setf (gethash package packages) t)))
+        (remove-if
+         (lambda (command)
+           (and (or (not global-p)
+                    (not (eq :global (visibility command))))
+                (not (gethash (symbol-package (name command)) packages))))
+         *command-list*))
       *command-list*))
 
 (defun list-mode-commands (mode-symbol)

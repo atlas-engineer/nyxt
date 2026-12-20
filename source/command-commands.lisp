@@ -11,15 +11,46 @@
     nil
     :documentation "The hook value.")))
 
-(defun command-attributes (command &optional buffer)
+(defvar *command-cache-lock* (bt:make-lock "nyxt-command-cache")
+  "Serializes command attribute cache updates.
+Suggestion creation can ask for several command rows at once.")
+
+(defvar *command-attribute-cache* (trivial-garbage:make-weak-hash-table :test #'eq :weakness :key)
+  "BUFFER to (KEY TABLE) of command attribute rows.
+KEY is the command-list generation, the keyscheme, the enabled mode names,
+and the current keymaps.")
+
+(defun command-cache-key (buffer)
+  "Return the value that must stay the same for BUFFER's command cache to remain valid."
+  (list *command-list-generation*
+        (keyscheme buffer)
+        (mapcar (lambda (mode) (sera:class-name-of mode))
+                (enabled-modes buffer))
+        (current-keymaps buffer)))
+
+(defun command-cached-table (buffer key)
+  "Return BUFFER's attribute table for KEY, creating it when the key changed.
+Callers hold `*command-cache-lock*'."
+  (let ((cached (gethash buffer *command-attribute-cache*)))
+    (if (and cached (equal (first cached) key))
+        (second cached)
+        (let ((table (make-hash-table :test #'eq)))
+          (setf (gethash buffer *command-attribute-cache*) (list key table))
+          table))))
+
+(defun command-binding-line (command buffer)
+  "Return the pretty bindings of COMMAND in BUFFER, or the empty string."
+  (format nil "~{~a~^, ~}"
+          (keymaps:pretty-binding-keys (name command)
+                                       (current-keymaps buffer)
+                                       :print-style (keymaps:name (keyscheme buffer)))))
+
+(defun command-attribute-row (command buffer)
+  "Return the prompt attributes of COMMAND, with BUFFER's bindings when BUFFER is given."
   (let ((command-name (name command)))
     `(("Name" ,(string-downcase command-name) (:width 1))
       ("Bindings" ,(if buffer
-                       (format nil "~{~a~^, ~}"
-                               (keymaps:pretty-binding-keys
-                                command-name
-                                (current-keymaps buffer)
-                                :print-style (keymaps:name (keyscheme buffer))))
+                       (command-binding-line command buffer)
                        "")
                      (:width 1))
       ("Docstring" ,(documentation-line command 'function "") (:width 4))
@@ -29,6 +60,24 @@
                                                          package-name))
                      ""))
               (:width 1)))))
+
+(defun command-attributes (command &optional buffer)
+  "Return the prompt attributes of COMMAND.
+When BUFFER is given, the row is cached until the command list, BUFFER's
+keyscheme, modes, or keymaps change."
+  (if (null buffer)
+      (command-attribute-row command nil)
+      (let ((cached-row
+              (bt:with-lock-held (*command-cache-lock*)
+                (gethash (name command)
+                         (command-cached-table buffer (command-cache-key buffer))))))
+        (or cached-row
+            (let ((row (command-attribute-row command buffer)))
+              (bt:with-lock-held (*command-cache-lock*)
+                (setf (gethash (name command)
+                               (command-cached-table buffer (command-cache-key buffer)))
+                      row))
+              row)))))
 
 (define-class command-source (prompter:source)
   ((prompter:name "Commands")
