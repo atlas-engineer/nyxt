@@ -1036,7 +1036,11 @@ for info in z.infolist():
 (define-class web-extension-source (prompter:source)
   ((prompter:name "Web extensions")
    (prompter:constructor '())
-   (prompter:enable-marks-p nil))
+   (prompter:enable-marks-p nil)
+   (action-labels
+    nil
+    :type list
+    :documentation "Alist of extensions and their action labels when the prompt opened."))
   (:export-class-name-p t)
   (:metaclass user-class)
   (:documentation "Prompt source for installed web extensions."))
@@ -1044,6 +1048,8 @@ for info in z.infolist():
 (defmethod prompter:object-attributes ((extension web-extension)
                                        (source web-extension-source))
   `(("Name" ,(extension-name extension))
+    ,@(when (action-labels source)
+        `(("Action" ,(or (assoc-value (action-labels source) extension) ""))))
     ("Version" ,(version extension))
     ("Manifest" ,(format nil "V~d" (manifest-version extension)))))
 
@@ -1119,14 +1125,35 @@ for info in z.infolist():
   "Return the installed extension named NAME."
   (find name (listed-web-extensions) :key #'extension-name :test #'string-equal))
 
-(-> prompt-web-extension () (or null web-extension))
-(defun prompt-web-extension ()
+(-> web-extension-action-labels (buffer list) list)
+(defun web-extension-action-labels (buffer extensions)
+  "Read each action once, before the prompt takes focus from BUFFER."
+  (let ((reader (find-symbol "EXTENSION-ACTION-INFO" :cef)))
+    (when (and reader (fboundp reader))
+      (loop for extension in extensions
+            for info = (and (web-extension-action-available-p extension)
+                            (funcall reader buffer (extension-id extension)))
+            for title = (assoc-value info :title)
+            for badge = (assoc-value info :badge)
+            for label = (str:join " · "
+                                  (remove-if #'uiop:emptyp
+                                             (list (when (and info (not (assoc-value info :enabled)))
+                                                     "Disabled")
+                                                   badge
+                                                   (unless (equal title (extension-name extension))
+                                                     title))))
+            unless (uiop:emptyp label)
+              collect (cons extension (str:shorten 100 (str:collapse-whitespaces label)))))))
+
+(-> prompt-web-extension (buffer) (or null web-extension))
+(defun prompt-web-extension (buffer)
   (let ((extensions (openable-web-extensions)))
     (unless extensions
       (echo "No web extensions can be opened.")
       (return-from prompt-web-extension nil))
     (prompt1 :prompt "Open web extension"
              :sources (make-instance 'web-extension-source
+                                     :action-labels (web-extension-action-labels buffer extensions)
                                      :constructor extensions))))
 
 (define-command-global open-web-extension (buffer &optional extension)
@@ -1135,7 +1162,7 @@ for info in z.infolist():
       (let ((extension (cond
                          ((web-extension-p extension) extension)
                          ((stringp extension) (web-extension-named extension))
-                         (t (prompt-web-extension)))))
+                         (t (prompt-web-extension buffer)))))
         (cond
           ((null extension)
            nil)
