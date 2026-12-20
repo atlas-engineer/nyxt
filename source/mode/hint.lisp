@@ -151,34 +151,46 @@ opaque badge with a halo so the letters stay readable on any page."
                   do (decf code (* quotient exp)))
             'string)))
 
+(defvar *hint-string-cache* nil
+  "Last (LENGTH ALPHABET STRINGS) returned by `generate-hint-strings'.")
+
 (-> generate-hint-strings (alex:non-negative-integer string) (list-of string))
 (defun generate-hint-strings (length alphabet)
   "Return LENGTH hint strings drawn from ALPHABET.
 
 Hints may differ in length. None is a prefix of another, so typing a finished
 hint — including a two-character one — identifies a single link. Shorter hints
-are spread through the list. This is Vimium's alphabet-hint assignment."
-  (cond
-    ((or (zerop length) (zerop (length alphabet))) '())
-    ((<= (length alphabet) 1)
-     (loop for i from 1 to length
-           collect (select-from-alphabet 0 i alphabet)))
-    (t
-     (let ((hints (make-array 1 :adjustable t :fill-pointer 0))
-           (offset 0))
-       (vector-push-extend "" hints)
-       (loop while (or (< (- (fill-pointer hints) offset) length)
-                       (= (fill-pointer hints) 1))
-             do (let ((hint (aref hints offset)))
-                  (incf offset)
-                  (loop for character across alphabet
-                        do (vector-push-extend
-                            (uiop:strcat (string character) hint)
-                            hints))))
-       (mapcar #'reverse
-               (sort (loop for index from offset below (+ offset length)
-                           collect (aref hints index))
-                     #'string<))))))
+are spread through the list. This is Vimium's alphabet-hint assignment.
+The last result is reused when LENGTH and ALPHABET are unchanged."
+  (let ((cached *hint-string-cache*))
+    (if (and cached
+             (= length (first cached))
+             (string= alphabet (second cached)))
+        (third cached)
+        (let ((strings
+                (cond
+                  ((or (zerop length) (zerop (length alphabet))) '())
+                  ((<= (length alphabet) 1)
+                   (loop for i from 1 to length
+                         collect (select-from-alphabet 0 i alphabet)))
+                  (t
+                   (let ((hints (make-array 1 :adjustable t :fill-pointer 0))
+                         (offset 0))
+                     (vector-push-extend "" hints)
+                     (loop while (or (< (- (fill-pointer hints) offset) length)
+                                     (= (fill-pointer hints) 1))
+                           do (let ((hint (aref hints offset)))
+                                (incf offset)
+                                (loop for character across alphabet
+                                      do (vector-push-extend
+                                          (uiop:strcat (string character) hint)
+                                          hints))))
+                     (mapcar #'reverse
+                             (sort (loop for index from offset below (+ offset length)
+                                         collect (aref hints index))
+                                   #'string<)))))))
+          (setf *hint-string-cache* (list length alphabet strings))
+          strings))))
 
 (-> generate-hints (buffer alex:non-negative-integer) (list-of string))
 (defun generate-hints (buffer length)
@@ -280,29 +292,55 @@ collected here."
        (unless (ps:chain element (has-attribute "nyxt-identifier"))
          (ps:chain element (set-attribute "nyxt-identifier" (nyxt-hint-next-id))))
        (ps:chain element (get-attribute "nyxt-identifier")))
+     (defun nyxt-hint-pause-model ()
+       "Stop recording mutations while Nyxt writes hint attributes.
+Pending records stay queued, so a real change from before the hints is kept."
+       (when (ps:@ window nyxt-model-observer)
+         (ps:chain window nyxt-model-observer (disconnect))))
+     (defun nyxt-hint-resume-model ()
+       (when (and (ps:@ window nyxt-model-observer)
+                  (ps:@ document document-element))
+         (ps:chain window nyxt-model-observer
+                   (observe (ps:@ document document-element)
+                            (ps:create "subtree" t
+                                       "childList" t
+                                       "characterData" t
+                                       "attributes" t)))))
      ;; Keep this assignment in step with `generate-hint-strings'.
      (defun nyxt-hint-strings (link-count alphabet)
-       (cond
-         ((or (<= link-count 0) (<= (length alphabet) 0))
-          (array))
-         ((<= (length alphabet) 1)
-          (let ((hints (array)))
-            (loop for i from 1 to link-count
-                  do (ps:chain hints (push (ps:chain (aref alphabet 0) (repeat i)))))
-            hints))
-         (t
-          (let ((hints (array ""))
-                (offset 0))
-            (loop while (or (< (- (length hints) offset) link-count)
-                            (= (length hints) 1))
-                  do (let ((hint (aref hints offset)))
-                       (incf offset)
-                       (loop for index from 0 below (length alphabet)
-                             do (ps:chain hints (push (+ (aref alphabet index) hint))))))
-            (ps:chain (ps:chain hints (slice offset (+ offset link-count)))
-                      (sort)
-                      (map (lambda (hint-string)
-                             (ps:chain hint-string (split "") (reverse) (join "")))))))))
+       ;; Cache on names the next call does not redefine. `nyxt-hint-strings'
+       ;; itself becomes `window.nyxtHintStrings', and defining that function
+       ;; again would replace a cached array with the function.
+       (if (and (= (ps:@ window nyxt-cached-hint-count) link-count)
+                (= (ps:@ window nyxt-cached-hint-alphabet) alphabet)
+                (ps:chain *array (is-array (ps:@ window nyxt-cached-hint-strings))))
+           (ps:@ window nyxt-cached-hint-strings)
+           (let ((strings
+                   (cond
+                     ((or (<= link-count 0) (<= (length alphabet) 0))
+                      (array))
+                     ((<= (length alphabet) 1)
+                      (let ((hints (array)))
+                        (loop for i from 1 to link-count
+                              do (ps:chain hints (push (ps:chain (aref alphabet 0) (repeat i)))))
+                        hints))
+                     (t
+                      (let ((hints (array ""))
+                            (offset 0))
+                        (loop while (or (< (- (length hints) offset) link-count)
+                                        (= (length hints) 1))
+                              do (let ((hint (aref hints offset)))
+                                   (incf offset)
+                                   (loop for index from 0 below (length alphabet)
+                                         do (ps:chain hints (push (+ (aref alphabet index) hint))))))
+                        (ps:chain (ps:chain hints (slice offset (+ offset link-count)))
+                                  (sort)
+                                  (map (lambda (hint-string)
+                                         (ps:chain hint-string (split "") (reverse) (join ""))))))))))
+             (setf (ps:@ window nyxt-cached-hint-count) link-count
+                   (ps:@ window nyxt-cached-hint-alphabet) alphabet
+                   (ps:@ window nyxt-cached-hint-strings) strings)
+             strings)))
      (defun nyxt-hint-hits-p (element x y)
        (let ((hit (ps:chain document (element-from-point x y))))
          (loop while (and hit (not (eq hit element)))
@@ -448,7 +486,34 @@ Scrolls inside the page and the page itself both change that position."
                   :tag (ps:@ element tag-name)
                   :hint hint
                   :type (or (ps:chain element (get-attribute "type")) "")))
-     (defun nyxt-hint-add-badge (shadow element hint right-align-p show-scope-p)
+     (defun nyxt-hint-place-badge (badge viewport origin)
+       "Move BADGE to its stored anchor.
+The anchor was measured when the badge was drawn, so this does not hit-test
+the page again."
+       (let ((anchor (ps:@ badge nyxt-anchor)))
+         (if anchor
+             (let ((place (nyxt-hint-place anchor
+                                           (ps:@ badge nyxt-hint)
+                                           (ps:@ badge nyxt-right-align)
+                                           viewport)))
+               (setf (ps:@ badge style display) ""
+                     (ps:@ badge style top)
+                     (+ (- (ps:@ place top) (ps:@ origin top)) "px")
+                     (ps:@ badge style left)
+                     (+ (- (ps:@ place left) (ps:@ origin left)) "px")))
+             (setf (ps:@ badge style display) "none"))))
+     (defun nyxt-hint-place-drawn ()
+       "Place badges from the anchors stored when they were drawn."
+       (let ((host (nyxt/ps:qs-id document "nyxt-hints")))
+         (when (and host (ps:@ host shadow-root))
+           (let ((viewport (nyxt-hint-viewport))
+                 (origin (nyxt-hint-origin (ps:@ host shadow-root))))
+             (ps:dolist (badge (nyxt/ps:qsa (ps:@ host shadow-root) ".nyxt-hint"))
+               (let ((element (ps:@ badge nyxt-element)))
+                 (if (or (not element) (not (ps:@ element is-connected)))
+                     (setf (ps:@ badge style display) "none")
+                     (nyxt-hint-place-badge badge viewport origin))))))))
+     (defun nyxt-hint-add-badge (shadow element hint right-align-p show-scope-p anchor)
        (nyxt-hint-ensure-id element)
        (ps:chain element (set-attribute "nyxt-hintable" ""))
        (ps:chain element (set-attribute "nyxt-hint" hint))
@@ -463,6 +528,7 @@ Scrolls inside the page and the page itself both change that position."
                (ps:@ badge nyxt-element) element
                (ps:@ badge nyxt-hint) hint
                (ps:@ badge nyxt-right-align) right-align-p
+               (ps:@ badge nyxt-anchor) anchor
                (ps:@ badge style position) "absolute")
          (loop for char-index from 0 below (length hint)
                for glyph = (ps:chain document (create-element "span"))
@@ -474,20 +540,29 @@ Scrolls inside the page and the page itself both change that position."
        (let ((host (nyxt/ps:qs-id document "nyxt-hints"))
              (pending (ps:@ window nyxt-hint-pending))
              (records (array)))
-         (when (and host pending (ps:@ host shadow-root) (> limit 0))
-           (let ((shadow (ps:@ host shadow-root))
-                 (count 0))
-             (loop while (and (< count limit) (> (ps:@ pending length) 0))
-                   do (let* ((item (ps:chain pending (shift)))
-                             (element (ps:@ item element))
-                             (hint (ps:@ item hint)))
-                        (incf count)
-                        (when (and element (ps:@ element is-connected))
-                          (nyxt-hint-add-badge shadow element hint
-                                               (ps:@ window nyxt-hint-right-align)
-                                               (ps:@ window nyxt-hint-show-scope))
-                          (ps:chain records (push (nyxt-hint-record element hint))))))
-             (nyxt-hint-layout)))
+         (nyxt-hint-pause-model)
+         (ps:try
+          (progn
+          (when (and host pending (ps:@ host shadow-root) (> limit 0))
+            (let ((shadow (ps:@ host shadow-root))
+                  (count 0))
+              (loop while (and (< count limit) (> (ps:@ pending length) 0))
+                    do (let* ((item (ps:chain pending (shift)))
+                              (element (ps:@ item element))
+                              (hint (ps:@ item hint)))
+                         (incf count)
+                         (when (and element (ps:@ element is-connected))
+                           (let ((anchor (nyxt-hint-visible-anchor
+                                          element
+                                          (ps:@ window nyxt-hint-right-align)
+                                          (nyxt-hint-viewport))))
+                             (nyxt-hint-add-badge shadow element hint
+                                                  (ps:@ window nyxt-hint-right-align)
+                                                  (ps:@ window nyxt-hint-show-scope)
+                                                  anchor)
+                             (ps:chain records (push (nyxt-hint-record element hint)))))))
+              (nyxt-hint-place-drawn))))
+          (:finally (nyxt-hint-resume-model)))
          records))
      (let* ((selector (ps:lisp selector))
             (alphabet (ps:lisp alphabet))
@@ -500,6 +575,9 @@ Scrolls inside the page and the page itself both change that position."
             (hints-parent (ps:chain document (create-element "div")))
             (shadow (ps:chain hints-parent (attach-shadow (ps:create mode "open"))))
             (style (ps:new (|CSSStyleSheet|))))
+       (nyxt-hint-pause-model)
+       (ps:try
+       (progn
        (when old
          (when (ps:@ old nyxt-resize-observer)
            (ps:chain old nyxt-resize-observer (disconnect)))
@@ -548,7 +626,8 @@ Scrolls inside the page and the page itself both change that position."
                for hint = (aref hint-strings visible-index)
                for element = (ps:@ candidate element)
                when hint
-               do (nyxt-hint-add-badge shadow element hint right-align-p show-scope-p)
+               do (nyxt-hint-add-badge shadow element hint right-align-p show-scope-p
+                                       (ps:@ candidate anchor))
                and do (ps:chain records (push (nyxt-hint-record element hint))))
          (loop for offscreen-index from 0 below (length offscreen-elements)
                for element = (aref offscreen-elements offscreen-index)
@@ -588,8 +667,9 @@ Scrolls inside the page and the page itself both change that position."
                                            (lambda ()
                                              (when (ps:@ window nyxt-hint-scroll-handler)
                                                (ps:chain window (nyxt-hint-scroll-handler))))))))
-         (nyxt-hint-layout)
-         records)))))
+         (nyxt-hint-place-drawn)
+         records))
+       (:finally (nyxt-hint-resume-model)))))))
 
 (defun fetch-hint-details (buffer elements)
   "Return URL and text records for ELEMENTS. Runs in BUFFER."
@@ -741,24 +821,50 @@ those elements to the prompt."
     elements))
 
 (define-parenscript remove-hintable-attribute (buffer)
-  (let ((hinted (or (ps:@ window nyxt-hinted)
-                    (nyxt/ps:rqsa document "[nyxt-hintable]"))))
-    (ps:dolist (element hinted)
-      (ps:chain element (remove-attribute "nyxt-hintable"))
-      (ps:chain element (remove-attribute "nyxt-hint")))
-    (setf (ps:@ window nyxt-hinted) (array))))
+  (when (ps:@ window nyxt-model-observer)
+    (ps:chain window nyxt-model-observer (disconnect)))
+  (ps:try
+   (progn
+     (let ((hinted (or (ps:@ window nyxt-hinted)
+                       (nyxt/ps:rqsa document "[nyxt-hintable]"))))
+       (ps:dolist (element hinted)
+         (ps:chain element (remove-attribute "nyxt-hintable"))
+         (ps:chain element (remove-attribute "nyxt-hint")))
+       (setf (ps:@ window nyxt-hinted) (array))))
+   (:finally
+    (when (and (ps:@ window nyxt-model-observer)
+               (ps:@ document document-element))
+      (ps:chain window nyxt-model-observer
+                (observe (ps:@ document document-element)
+                         (ps:create "subtree" t
+                                    "childList" t
+                                    "characterData" t
+                                    "attributes" t)))))))
 
 (define-parenscript-async remove-hint-elements (buffer)
-  (setf (ps:@ window nyxt-hint-pending) (array))
-  (ps:let ((hints-parent (nyxt/ps:qs-id document "nyxt-hints")))
-    (when hints-parent
-      (when (ps:@ hints-parent nyxt-resize-observer)
-        (ps:chain hints-parent nyxt-resize-observer (disconnect)))
-      (when (ps:chain hints-parent (matches ":popover-open"))
-        (ps:chain hints-parent (hide-popover)))
-      (ps:chain hints-parent (remove))))
-  (ps:dolist (element (nyxt/ps:rqsa document ".nyxt-element-hint"))
-    (ps:chain element class-list (remove "nyxt-element-hint"))))
+  (when (ps:@ window nyxt-model-observer)
+    (ps:chain window nyxt-model-observer (disconnect)))
+  (ps:try
+   (progn
+     (setf (ps:@ window nyxt-hint-pending) (array))
+     (ps:let ((hints-parent (nyxt/ps:qs-id document "nyxt-hints")))
+       (when hints-parent
+         (when (ps:@ hints-parent nyxt-resize-observer)
+           (ps:chain hints-parent nyxt-resize-observer (disconnect)))
+         (when (ps:chain hints-parent (matches ":popover-open"))
+           (ps:chain hints-parent (hide-popover)))
+         (ps:chain hints-parent (remove))))
+     (ps:dolist (element (nyxt/ps:rqsa document ".nyxt-element-hint"))
+       (ps:chain element class-list (remove "nyxt-element-hint"))))
+   (:finally
+    (when (and (ps:@ window nyxt-model-observer)
+               (ps:@ document document-element))
+      (ps:chain window nyxt-model-observer
+                (observe (ps:@ document document-element)
+                         (ps:create "subtree" t
+                                    "childList" t
+                                    "characterData" t
+                                    "attributes" t)))))))
 
 (defun remove-hints (&key buffer)
   (remove-hint-elements buffer)
