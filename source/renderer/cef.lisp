@@ -668,6 +668,25 @@ register the functions that follow a page."
     (when (and symbol (fboundp symbol))
       (funcall symbol buffer))))
 
+(defun open-extension-tab (buffer data)
+  "Open the tab requested in DATA and return its native view to the extension."
+  (let ((url (safe-cef-uri (assoc-value data :url)))
+        (request-id (assoc-value data :request-id))
+        (disposition (assoc-value data :disposition))
+        (window (window buffer)))
+    (when (and window request-id (not (url-empty-p url)))
+      ;; The request arrives on CEF's UI thread.  Creating a view there would
+      ;; re-enter CEF.  Answer even when buffer creation fails.
+      (run-buffer-thread "open-extension-tab" buffer
+        (let ((target nil))
+          (unwind-protect
+               (let ((new-buffer (make-buffer :url url)))
+                 (when (string= disposition "foreground-tab")
+                   (ffi-window-set-buffer window new-buffer :focus t))
+                 (setf target new-buffer))
+            (uiop:symbol-call :cef :complete-extension-tab buffer request-id target))))
+      t)))
+
 (defmethod initialize-listeners ((buffer cef-buffer))
   (cef:add-listener buffer :focus
                     (lambda (buffer event)
@@ -698,6 +717,7 @@ register the functions that follow a page."
     (cef:add-listener buffer :open-url-from-tab
                       (lambda (buffer data)
                         (open-url-from-tab buffer data)))
+    (cef:add-listener buffer :open-extension-tab #'open-extension-tab)
     (cef:add-listener buffer :did-start-loading
                       (lambda (buffer data)
                         (setf (nyxt::status buffer) :loading)
