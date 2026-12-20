@@ -308,12 +308,44 @@ qualifies as a match."
             do (push (list beg (incf beg len)) match-indices)
           finally (return (nreverse match-indices)))))
 
+(defvar *document-body-cache* (tg:make-weak-hash-table :test #'eq :weakness :key)
+  "Document model to its body element.
+Finding the body walks the model, so the element is reused until the model
+object changes.")
+
+(defvar *document-text-cache* (tg:make-weak-hash-table :test #'eq :weakness :key)
+  "Body element to its text nodes in document order.
+Each entry is (PARENT INDEX TEXT-NODE). The list is reused until the body
+object changes.")
+
+(defun document-text-entries (body)
+  "Return BODY's text nodes as (PARENT INDEX TEXT-NODE), in document order.
+Script, style, and other full-text elements are skipped, matching `search-document'."
+  (or (gethash body *document-text-cache*)
+      (setf (gethash body *document-text-cache*)
+            (let ((entries '()))
+              (labels ((walk (node)
+                         (loop for child across (plump:children node)
+                               for index from 0
+                               do (typecase child
+                                    (plump:fulltext-element)
+                                    (plump:nesting-node (walk child))
+                                    (plump:text-node
+                                     (push (list node index child) entries))))))
+                (walk body))
+              (nreverse entries)))))
+
+(defun document-body-node (buffer)
+  "Return BUFFER's document body from the cached model, or NIL."
+  (when-let ((dom (and buffer (document-model buffer))))
+    (or (gethash dom *document-body-cache*)
+        (let ((body (clss:select "body" dom)))
+          (when (plusp (length body))
+            (setf (gethash dom *document-body-cache*) (elt body 0)))))))
+
 (export-always 'search-document)
 (defun search-document (pattern &key buffer
-                                     (node (when-let ((dom (and buffer (document-model buffer))))
-                                             (let ((body (clss:select "body" dom)))
-                                               (when (plusp (length body))
-                                                 (elt body 0)))))
+                                     (node (document-body-node buffer))
                                      (mark-p nil)
                                      (test #'string-equal))
   "Search for PATTERN in BUFFER's DOM NODE.
@@ -337,67 +369,72 @@ MARK-P accepts the following values:
                       (plump:fulltext-element)
                       (plump:nesting-node (traverse-dfs child))
                       (plump:text-node
-                       (let ((text (plump:text child)))
-                         ;; Matches circumscribed to a single node
-                         (loop for match in (search-all pattern text :test test)
-                               for id = (nyxt/dom:get-nyxt-id node)
-                               do (push (make-instance
-                                         'search-match
-                                         :pattern pattern
-                                         :body text
-                                         :buffer buffer
-                                         :nodes (list child)
-                                         :id (incf idx)
-                                         :identifier-beg id
-                                         :node-index-beg index
-                                         :text-index-beg (first match)
-                                         :identifier-end id
-                                         :node-index-end index
-                                         :text-index-end (second match))
-                                        matches))
-                         ;; Matches spanning multiple nodes
-                         (multiple-value-bind (patt bounds)
-                             ;; Either match with what has been found thus
-                             ;; far, or from scratch.
-                             (if (plusp (length seen))
-                                 (search-contiguous pattern text :found-pattern seen :test test)
-                                 (search-contiguous pattern text :test test))
-                           (setf seen patt)
-                           (cond ((str:empty? seen)
-                                  (setf partial-match nil))
-                                 ((null partial-match)
-                                  (setf partial-match
-                                        (make-instance
-                                         'search-match
-                                         :pattern pattern
-                                         :buffer buffer
-                                         :nodes (list child)
-                                         :identifier-beg (nyxt/dom:get-nyxt-id node)
-                                         :node-index-beg index
-                                         :text-index-beg (first bounds))))
-                                 ((not (funcall test seen pattern))
-                                  (setf (nodes partial-match)
-                                        (append (nodes partial-match) (list child))))
-                                 (t
-                                  (setf (nodes partial-match)
-                                        (append (nodes partial-match) (list child))
-                                        (body partial-match)
-                                        (apply #'concatenate
-                                               'string
-                                               (mapcar #'plump:text (nodes partial-match)))
-                                        (id partial-match)
-                                        (incf idx)
-                                        (identifier-end partial-match)
-                                        (nyxt/dom:get-nyxt-id node)
-                                        (node-index-end partial-match)
-                                        index
-                                        (text-index-end partial-match)
-                                        (second bounds))
-                                  (push partial-match matches)
-                                  (setf partial-match nil
-                                        seen nil))))))))))
+                       (visit-text node index child)))))
+         (visit-text (node index child)
+           (let ((text (plump:text child)))
+             ;; Matches circumscribed to a single node
+             (loop for match in (search-all pattern text :test test)
+                   for id = (nyxt/dom:get-nyxt-id node)
+                   do (push (make-instance
+                             'search-match
+                             :pattern pattern
+                             :body text
+                             :buffer buffer
+                             :nodes (list child)
+                             :id (incf idx)
+                             :identifier-beg id
+                             :node-index-beg index
+                             :text-index-beg (first match)
+                             :identifier-end id
+                             :node-index-end index
+                             :text-index-end (second match))
+                            matches))
+             ;; Matches spanning multiple nodes
+             (multiple-value-bind (patt bounds)
+                 ;; Either match with what has been found thus
+                 ;; far, or from scratch.
+                 (if (plusp (length seen))
+                     (search-contiguous pattern text :found-pattern seen :test test)
+                     (search-contiguous pattern text :test test))
+               (setf seen patt)
+               (cond ((str:empty? seen)
+                      (setf partial-match nil))
+                     ((null partial-match)
+                      (setf partial-match
+                            (make-instance
+                             'search-match
+                             :pattern pattern
+                             :buffer buffer
+                             :nodes (list child)
+                             :identifier-beg (nyxt/dom:get-nyxt-id node)
+                             :node-index-beg index
+                             :text-index-beg (first bounds))))
+                     ((not (funcall test seen pattern))
+                      (setf (nodes partial-match)
+                            (append (nodes partial-match) (list child))))
+                     (t
+                      (setf (nodes partial-match)
+                            (append (nodes partial-match) (list child))
+                            (body partial-match)
+                            (apply #'concatenate
+                                   'string
+                                   (mapcar #'plump:text (nodes partial-match)))
+                            (id partial-match)
+                            (incf idx)
+                            (identifier-end partial-match)
+                            (nyxt/dom:get-nyxt-id node)
+                            (node-index-end partial-match)
+                            index
+                            (text-index-end partial-match)
+                            (second bounds))
+                      (push partial-match matches)
+                      (setf partial-match nil
+                            seen nil)))))))
       (when node
-        (traverse-dfs node)))
+        (if (eq node (document-body-node buffer))
+            (dolist (entry (document-text-entries node))
+              (visit-text (first entry) (second entry) (third entry)))
+            (traverse-dfs node))))
     ;; Search marks logic.
     (cond ((null mark-p)
            (setf matches (nreverse matches)))
