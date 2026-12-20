@@ -344,6 +344,20 @@ Script, style, and other full-text elements are skipped, matching `search-docume
           (when (plusp (length body))
             (setf (gethash dom *document-body-cache*) (elt body 0)))))))
 
+(defun pattern-prefix-suffix-p (pattern text test)
+  "Return true when TEXT ends with a proper prefix of PATTERN.
+A match that spans nodes can start in TEXT only then. TEST compares characters
+the same way `search-all' does."
+  (let ((pattern-length (length pattern))
+        (text-length (length text)))
+    (when (and (> pattern-length 1) (plusp text-length))
+      (loop for i from 1 below pattern-length
+            thereis (and (<= i text-length)
+                         (loop for j from 0 below i
+                               always (funcall test
+                                               (char pattern j)
+                                               (char text (+ (- text-length i) j)))))))))
+
 (export-always 'search-document)
 (defun search-document (pattern &key buffer
                                      (node (document-body-node buffer))
@@ -390,47 +404,50 @@ MARK-P accepts the following values:
                              :node-index-end index
                              :text-index-end (second match))
                             matches))
-             ;; Matches spanning multiple nodes
-             (multiple-value-bind (patt bounds)
-                 ;; Either match with what has been found thus
-                 ;; far, or from scratch.
-                 (if (plusp (length seen))
-                     (search-contiguous pattern text :found-pattern seen :test test)
-                     (search-contiguous pattern text :test test))
-               (setf seen patt)
-               (cond ((str:empty? seen)
-                      (setf partial-match nil))
-                     ((null partial-match)
-                      (setf partial-match
-                            (make-instance
-                             'search-match
-                             :pattern pattern
-                             :buffer buffer
-                             :nodes (list child)
-                             :identifier-beg (nyxt/dom:get-nyxt-id node)
-                             :node-index-beg index
-                             :text-index-beg (first bounds))))
-                     ((not (funcall test seen pattern))
-                      (setf (nodes partial-match)
-                            (append (nodes partial-match) (list child))))
-                     (t
-                      (setf (nodes partial-match)
-                            (append (nodes partial-match) (list child))
-                            (body partial-match)
-                            (apply #'concatenate
-                                   'string
-                                   (mapcar #'plump:text (nodes partial-match)))
-                            (id partial-match)
-                            (incf idx)
-                            (identifier-end partial-match)
-                            (nyxt/dom:get-nyxt-id node)
-                            (node-index-end partial-match)
-                            index
-                            (text-index-end partial-match)
-                            (second bounds))
-                      (push partial-match matches)
-                      (setf partial-match nil
-                            seen nil)))))))
+             ;; Matches spanning multiple nodes. A node that neither continues
+             ;; a partial match nor ends with a pattern prefix cannot start one.
+             (when (or (plusp (length seen))
+                       (pattern-prefix-suffix-p pattern text test))
+               (multiple-value-bind (patt bounds)
+                   ;; Either match with what has been found thus
+                   ;; far, or from scratch.
+                   (if (plusp (length seen))
+                       (search-contiguous pattern text :found-pattern seen :test test)
+                       (search-contiguous pattern text :test test))
+                 (setf seen patt)
+                 (cond ((str:empty? seen)
+                        (setf partial-match nil))
+                       ((null partial-match)
+                        (setf partial-match
+                              (make-instance
+                               'search-match
+                               :pattern pattern
+                               :buffer buffer
+                               :nodes (list child)
+                               :identifier-beg (nyxt/dom:get-nyxt-id node)
+                               :node-index-beg index
+                               :text-index-beg (first bounds))))
+                       ((not (funcall test seen pattern))
+                        (setf (nodes partial-match)
+                              (append (nodes partial-match) (list child))))
+                       (t
+                        (setf (nodes partial-match)
+                              (append (nodes partial-match) (list child))
+                              (body partial-match)
+                              (apply #'concatenate
+                                     'string
+                                     (mapcar #'plump:text (nodes partial-match)))
+                              (id partial-match)
+                              (incf idx)
+                              (identifier-end partial-match)
+                              (nyxt/dom:get-nyxt-id node)
+                              (node-index-end partial-match)
+                              index
+                              (text-index-end partial-match)
+                              (second bounds))
+                        (push partial-match matches)
+                        (setf partial-match nil
+                              seen nil))))))))
       (when node
         (if (eq node (document-body-node buffer))
             (dolist (entry (document-text-entries node))
