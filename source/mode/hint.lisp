@@ -356,6 +356,114 @@ Pending records stay queued, so a real change from before the hints is kept."
                   :bottom (ps:@ window inner-height)
                   :width (ps:@ window inner-width)
                   :height (ps:@ window inner-height)))
+     (defun nyxt-hint-negative-margin-p (value)
+       "Return true when VALUE is a negative CSS margin."
+       (and value
+            (> (length value) 0)
+            (= (ps:chain (ps:chain value (trim)) (char-at 0)) "-")))
+     (defun nyxt-hint-declaration-covers-p (style)
+       "Return true when STYLE declares a property that can cover another element."
+       (when style
+         (let ((position (ps:@ style position))
+               (z-index (ps:@ style z-index))
+               (css-float (or (ps:@ style css-float) (ps:@ style |float|)))
+               (transform (ps:@ style transform))
+               (translate (ps:@ style translate))
+               (rotate (ps:@ style rotate))
+               (scale (ps:@ style scale)))
+           (or (= position "fixed")
+               (= position "sticky")
+               (= position "absolute")
+               (= position "relative")
+               (and z-index (not (= z-index "")) (not (= z-index "auto")))
+               (and css-float (not (= css-float "")) (not (= css-float "none")))
+               (and transform (not (= transform "")) (not (= transform "none")))
+               (and translate (not (= translate "")) (not (= translate "none")))
+               (and rotate (not (= rotate "")) (not (= rotate "none")))
+               (and scale (not (= scale "")) (not (= scale "none")))
+               (nyxt-hint-negative-margin-p (ps:@ style margin))
+               (nyxt-hint-negative-margin-p (ps:@ style margin-top))
+               (nyxt-hint-negative-margin-p (ps:@ style margin-right))
+               (nyxt-hint-negative-margin-p (ps:@ style margin-bottom))
+               (nyxt-hint-negative-margin-p (ps:@ style margin-left))))))
+     (defun nyxt-hint-covering-boxes (viewport)
+       "Return viewport boxes of elements that can cover a hinted element.
+A large page makes each `elementFromPoint' miss expensive, so the first hint
+pass hit-tests only candidates that intersect one of these boxes.
+Covering elements come from CSS rules and inline styles. Walking computed
+style on every node costs more than the hit tests. NIL means a stylesheet
+could not be read, and the caller should hit-test as before."
+       (let ((boxes (array))
+             (roots (array document))
+             (selectors (array))
+             (elements (array))
+             (fallback nil))
+         (labels ((walk-rules (rules)
+                    (ps:dolist (rule rules)
+                      (when (ps:@ rule css-rules)
+                        (walk-rules (ps:@ rule css-rules)))
+                      (when (and (ps:@ rule selector-text)
+                                 (nyxt-hint-declaration-covers-p (ps:@ rule style)))
+                        (ps:chain selectors (push (ps:@ rule selector-text))))))
+                  (consider-root (root)
+                    (let ((sheets (array)))
+                      (when (ps:@ root style-sheets)
+                        (ps:dolist (sheet (ps:@ root style-sheets))
+                          (ps:chain sheets (push sheet))))
+                      (when (ps:@ root adopted-style-sheets)
+                        (ps:dolist (sheet (ps:@ root adopted-style-sheets))
+                          (ps:chain sheets (push sheet))))
+                      (ps:dolist (sheet sheets)
+                        (let ((rules nil))
+                          (ps:try
+                           (progn
+                             (setf rules (ps:@ sheet css-rules)))
+                           (:catch (error)
+                             (setf fallback t)))
+                          (when rules
+                            (walk-rules rules))))
+                      (ps:dolist (element (ps:chain root (query-selector-all "[style]")))
+                        (when (nyxt-hint-declaration-covers-p (ps:@ element style))
+                          (ps:chain elements (push element))))
+                      (ps:dolist (element (ps:chain root (query-selector-all "*")))
+                        (when (ps:@ element shadow-root)
+                          (ps:chain roots (push (ps:@ element shadow-root)))
+                          (consider-root (ps:@ element shadow-root)))))))
+           (consider-root document)
+           (unless fallback
+             (ps:dolist (root roots)
+               (ps:dolist (selector selectors)
+                 (ps:try
+                  (progn
+                    (ps:dolist (element (ps:chain root (query-selector-all selector)))
+                      (ps:chain elements (push element))))
+                  (:catch (error)
+                    (setf fallback t))))))
+           (if fallback
+               nil
+               (progn
+                 (ps:dolist (element elements)
+                   (unless (= (ps:@ element id) "nyxt-hints")
+                     (let ((box (ps:chain element (get-bounding-client-rect))))
+                       (when (and (< (ps:@ box top) (ps:@ viewport bottom))
+                                  (> (ps:@ box bottom) (ps:@ viewport top))
+                                  (< (ps:@ box left) (ps:@ viewport right))
+                                  (> (ps:@ box right) (ps:@ viewport left)))
+                         (ps:chain boxes (push box))))))
+                 boxes)))))
+     (defun nyxt-hint-needs-hit-test-p (box)
+       "Return true when BOX intersects a covering box from the current hint pass.
+When covering boxes were not recorded, hit-test as before."
+       (let ((covers (ps:@ window nyxt-hint-covering-boxes)))
+         (unless (ps:chain *array (is-array covers))
+           (return-from nyxt-hint-needs-hit-test-p t))
+         (ps:dolist (cover covers)
+           (when (and (< (ps:@ box left) (ps:@ cover right))
+                      (> (ps:@ box right) (ps:@ cover left))
+                      (< (ps:@ box top) (ps:@ cover bottom))
+                      (> (ps:@ box bottom) (ps:@ cover top)))
+             (return-from nyxt-hint-needs-hit-test-p t)))
+         nil))
      (defun nyxt-hint-classify (element right-align-p viewport)
        "Return an anchor, an off-screen marker, or nil.
 An anchor is in the viewport and not covered. Anything else with a box is
@@ -397,7 +505,8 @@ drawn later and stays hidden until the element is actually visible."
                                (>= (- bottom top) 3)
                                (< top (- vp-bottom 4))
                                (< left (- vp-right 4))
-                               (or (nyxt-hint-hits-p element (+ left 0.1) (+ top 0.1))
+                               (or (not (nyxt-hint-needs-hit-test-p raw))
+                                   (nyxt-hint-hits-p element (+ left 0.1) (+ top 0.1))
                                    (nyxt-hint-hits-p element (- right 0.1) (+ top 0.1))
                                    (nyxt-hint-hits-p element (+ left 0.1) (- bottom 0.1))
                                    (nyxt-hint-hits-p element (- right 0.1) (- bottom 0.1))
@@ -606,8 +715,13 @@ the page again."
        (ps:chain hints-parent style (set-property "z-index" "2147483647" "important"))
        ;; A child of body keeps hint coordinates aligned when the page is zoomed.
        ;; The top layer would anchor this box to the window instead.
-       (ps:chain document body (append-child hints-parent))
        (let ((viewport (nyxt-hint-viewport)))
+         ;; Scan CSS before the overlay is inserted. A candidate that meets no
+         ;; covering box is visible, and a large page makes each hit test miss
+         ;; expensive.
+         (setf (ps:@ window nyxt-hint-covering-boxes)
+               (nyxt-hint-covering-boxes viewport))
+         (ps:chain document body (append-child hints-parent))
          (ps:dolist (element (nyxt/ps:rqsa document selector))
            (let ((found (nyxt-hint-classify element right-align-p viewport)))
              (cond
@@ -615,7 +729,8 @@ the page again."
                ((ps:@ found offscreen)
                 (ps:chain offscreen-elements (push element)))
                (t
-                (ps:chain visible (push (ps:create :element element :anchor found))))))))
+                (ps:chain visible (push (ps:create :element element :anchor found)))))))
+         (setf (ps:@ window nyxt-hint-covering-boxes) nil))
        (let ((hint-strings (nyxt-hint-strings
                             (+ (length visible) (length offscreen-elements))
                             alphabet))
