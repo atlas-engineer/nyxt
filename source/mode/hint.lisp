@@ -660,7 +660,17 @@ the page again."
                               (element (ps:@ item element))
                               (hint (ps:@ item hint)))
                          (incf count)
-                         (when (and element (ps:@ element is-connected))
+                         (unless hint
+                           (when (and element
+                                      (>= (ps:@ element offset-width) 3)
+                                      (>= (ps:@ element offset-height) 3)
+                                      (not (= (ps:@ element id) "nyxt-hints")))
+                             (let ((strings (ps:@ window nyxt-hint-pending-strings))
+                                   (index (ps:@ window nyxt-hint-pending-index)))
+                               (when (and strings (< index (ps:@ strings length)))
+                                 (setf hint (aref strings index))
+                                 (setf (ps:@ window nyxt-hint-pending-index) (1+ index))))))
+                         (when (and hint element (ps:@ element is-connected))
                            (let ((anchor (nyxt-hint-visible-anchor
                                           element
                                           (ps:@ window nyxt-hint-right-align)
@@ -728,9 +738,9 @@ the page again."
                (previous-top nil)
                (viewport-bottom (ps:@ viewport bottom)))
            ;; When CSS cannot cover a link and boxes stay in document order,
-           ;; every later candidate is below the viewport. offsetWidth and
-           ;; offsetHeight reject empty boxes without measuring the rest of a
-           ;; large page.
+           ;; every later candidate is below the viewport. Those elements are
+           ;; stashed without a layout read. Empty boxes are rejected when the
+           ;; off-screen badges are drawn.
            (setf skip-below-p
                  (and (ps:chain *array (is-array covers))
                       (= (ps:@ covers length) 0)
@@ -740,8 +750,6 @@ the page again."
                       ordered-p
                       previous-top
                       (>= previous-top viewport-bottom)
-                      (>= (ps:@ element offset-width) 3)
-                      (>= (ps:@ element offset-height) 3)
                       (not (= (ps:@ element id) "nyxt-hints")))
                  (ps:chain offscreen-elements (push element))
                  (progn
@@ -779,10 +787,10 @@ the page again."
                and do (ps:chain records (push (nyxt-hint-record element hint))))
          (loop for offscreen-index from 0 below (length offscreen-elements)
                for element = (aref offscreen-elements offscreen-index)
-               for hint = (aref hint-strings (+ (length visible) offscreen-index))
-               when hint
-               do (ps:chain pending (push (ps:create :element element :hint hint))))
-         (setf (ps:@ window nyxt-hint-pending) pending)
+               do (ps:chain pending (push (ps:create :element element))))
+         (setf (ps:@ window nyxt-hint-pending) pending
+               (ps:@ window nyxt-hint-pending-strings) hint-strings
+               (ps:@ window nyxt-hint-pending-index) (length visible))
          ;; The overlay is fixed to the viewport, so a scroll would leave the
          ;; badges behind their links. Follow the elements instead.
          (setf (ps:@ window nyxt-hint-scroll-handler) nyxt-hint-on-scroll)
@@ -994,7 +1002,9 @@ those elements to the prompt."
     (ps:chain window nyxt-model-observer (disconnect)))
   (ps:try
    (progn
-     (setf (ps:@ window nyxt-hint-pending) (array))
+     (setf (ps:@ window nyxt-hint-pending) (array)
+           (ps:@ window nyxt-hint-pending-strings) nil
+           (ps:@ window nyxt-hint-pending-index) 0)
      (ps:let ((hints-parent (nyxt/ps:qs-id document "nyxt-hints")))
        (when hints-parent
          (when (ps:@ hints-parent nyxt-resize-observer)
