@@ -20,7 +20,19 @@ Should be redefined by the renderer."))
     :documentation "Unique identifier for a window.")
    (buffer
     (make-instance 'buffer)
-    :documentation "The buffer displayed in the window.")
+    :documentation "The page buffer that commands act on.
+When the window is split, this is the focused pane.")
+   (left-pane-buffer
+    nil
+    :export nil
+    :documentation "The left page while the window is split vertically.")
+   (split-buffer
+    nil
+    :documentation "The right page while the window is split vertically.")
+   (split-ratio
+    500
+    :type integer
+    :documentation "Left pane share of the window width, in thousandths.")
    (active-prompt-buffers
     '()
     :export nil
@@ -120,12 +132,27 @@ The handlers take the window as argument."))
   "Return the title of WINDOW."
   (str:concat (title (buffer window)) " － Nyxt"))
 
+(export-always 'window-page-buffers)
+(defun window-page-buffers (window)
+  "Return the page buffers WINDOW is showing, left pane first."
+  (if (split-buffer window)
+      (remove nil (list (left-pane-buffer window) (split-buffer window)))
+      (remove nil (list (buffer window)))))
+
+(export-always 'window-showing-buffer)
+(defun window-showing-buffer (buffer)
+  "Return the window that is showing BUFFER as a page, or NIL."
+  (when buffer
+    (find-if (lambda (window)
+               (member buffer (window-page-buffers window)))
+             (window-list))))
+
 (defgeneric window-shows-buffer-p (window buffer)
   (:method ((window window) buffer)
     (not (null
           (and buffer
                (or (find buffer (active-prompt-buffers window))
-                   (eq buffer (buffer window))
+                   (member buffer (window-page-buffers window))
                    (eq buffer (status-buffer window))
                    (eq buffer (message-buffer window))
                    (find buffer (panel-buffers window)))))))
@@ -219,3 +246,47 @@ The handlers take the window as argument."))
   (if (zerop (ffi-height (message-buffer window)))
       (enable-message-buffer window)
       (disable-message-buffer window)))
+
+(define-command split-pane-vertically ((window window))
+  "Split WINDOW into two panes side by side."
+  (cond
+    ((split-buffer window)
+     (echo "The window is already split.")
+     nil)
+    ((not (ffi-window-split-supported-p window))
+     (echo "Pane splits need the CEF renderer.")
+     nil)
+    (t
+     (let* ((left (buffer window))
+            (right (make-buffer :url (url left))))
+       (setf (left-pane-buffer window) left
+             (split-buffer window) right)
+       (ffi-window-set-split window right (split-ratio window))
+       (ffi-window-set-buffer window right)
+       right))))
+
+(define-command close-split-pane ((window window))
+  "Close the focused pane and leave the other pane filling WINDOW."
+  (unless (split-buffer window)
+    (echo "The window is not split.")
+    (return-from close-split-pane nil))
+  (let* ((focused (buffer window))
+         (remaining (if (eq focused (split-buffer window))
+                        (left-pane-buffer window)
+                        (split-buffer window))))
+    (ffi-window-clear-split window)
+    (setf (left-pane-buffer window) nil
+          (split-buffer window) nil)
+    (ffi-window-set-buffer window remaining)
+    remaining))
+
+(define-command focus-other-pane ((window window))
+  "Focus the other pane of WINDOW."
+  (unless (split-buffer window)
+    (echo "The window is not split.")
+    (return-from focus-other-pane nil))
+  (let ((other (if (eq (buffer window) (split-buffer window))
+                   (left-pane-buffer window)
+                   (split-buffer window))))
+    (ffi-window-set-buffer window other)
+    other))

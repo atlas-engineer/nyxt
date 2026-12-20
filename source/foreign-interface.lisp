@@ -42,6 +42,8 @@ If the `:setter-p' option is non-nil, then a dummy setf method is defined."
                          (ignore-errors (ffi-buffer-delete panel))
                          (buffer-delete (id panel)))
                        (setf (panel-buffers window) '())
+                       (setf (left-pane-buffer window) nil
+                             (split-buffer window) nil)
                        (hooks:run-hook (window-delete-hook window) window)
                        (remhash (id window) windows)
                        (call-next-method)
@@ -139,17 +141,38 @@ The buffer stays alive. `ffi-add-panel-buffer' shows it again."))
     (when-let ((window (window buffer)))
       (setf (keyboard-buffer window) buffer))
     buffer)
+  (:method :after ((buffer buffer))
+    (when-let ((window (window-showing-buffer buffer)))
+      (when (and (member buffer (window-page-buffers window))
+                 (not (eq buffer (buffer window))))
+        (setf (buffer window) buffer))))
   (:documentation "Record that BUFFER's view has keyboard focus.
 The renderer calls this from its own focus signal.
-Key presses are delivered to that view."))
+Key presses are delivered to that view.
+Focusing a page pane makes that pane the buffer commands act on."))
+
+(define-ffi-generic ffi-window-split-supported-p (window)
+  (:documentation "Return non-nil when WINDOW can show two page panes."))
+
+(define-ffi-generic ffi-window-set-split (window buffer ratio)
+  (:documentation "Show BUFFER as the right pane of WINDOW.
+RATIO is the left pane's share of the window width, in thousandths."))
+
+(define-ffi-generic ffi-window-clear-split (window)
+  (:documentation "Remove WINDOW's right pane and leave the left page."))
+
+(define-ffi-generic ffi-window-unshow-buffer (window buffer)
+  (:documentation "Stop showing BUFFER in WINDOW and leave BUFFER alive."))
 
 (define-ffi-generic ffi-window-set-buffer (window buffer &key focus)
   (:method :around ((window window) (buffer buffer) &key focus &allow-other-keys)
     (unless (dead-buffer-p buffer)
       (when (include-in-buffer-list-p buffer)
-        (when-let ((other-window (find buffer (remove window (window-list))
-                                       :key #'buffer)))
-          (ffi-window-set-buffer other-window (background-buffer) :focus nil)))
+        (when-let ((other-window (find-if (lambda (candidate)
+                                            (and (not (eq candidate window))
+                                                 (member buffer (window-page-buffers candidate))))
+                                          (window-list))))
+          (ffi-window-unshow-buffer other-window buffer)))
       (hooks:run-hook (window-set-buffer-hook window) window buffer)
       (when focus
         (setf (last-access buffer) (time:now)))
@@ -197,10 +220,12 @@ Create the foreign objects necessary for rendering the buffer."))
       (setf (slot-value buffer 'document-model) nil))
     (when (web-buffer-p buffer)
       (setf (keywords buffer) nil))
-    (let ((parent-window (find buffer (window-list) :key 'buffer)))
+    (let ((parent-window (window-showing-buffer buffer)))
       (when parent-window
         (let ((replacement-buffer (background-buffer)))
-          (ffi-window-set-buffer parent-window replacement-buffer))))
+          (if (eq buffer (buffer parent-window))
+              (ffi-window-set-buffer parent-window replacement-buffer)
+              (ffi-window-unshow-buffer parent-window buffer)))))
     (add-to-recent-buffers buffer)
     (buffer-delete (id buffer))
     (when (next-method-p)

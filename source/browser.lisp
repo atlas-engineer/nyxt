@@ -599,11 +599,18 @@ may yield the wrong result."
   "Set BUFFER for the current window.
 Return BUFFER."
   (if-let ((window (current-window)))
-    (if (eq (buffer window) buffer)
-        (when focus
-          (setf (last-access buffer) (time:now))
-          (ffi-focus-buffer buffer))
-        (ffi-window-set-buffer window buffer :focus focus))
+    (cond
+      ((eq (buffer window) buffer)
+       (when focus
+         (setf (last-access buffer) (time:now))
+         (ffi-focus-buffer buffer)))
+      ((member buffer (window-page-buffers window))
+       (setf (buffer window) buffer)
+       (when focus
+         (setf (last-access buffer) (time:now))
+         (ffi-focus-buffer buffer)))
+      (t
+       (ffi-window-set-buffer window buffer :focus focus)))
     (make-window buffer))
   buffer)
 

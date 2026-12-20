@@ -1239,14 +1239,17 @@ This is a low-level function.  See `buffer-delete' and `delete-buffer'."
 
 (defmethod window ((buffer buffer))
   "Get the window containing a buffer."
-  (find buffer (alex:hash-table-values (windows *browser*))
-        :key #'buffer))
+  (or (window-showing-buffer buffer)
+      (find buffer (alex:hash-table-values (windows *browser*))
+            :key #'buffer)))
 
 (defun background-buffer ()
   "Return unshown buffers sorted by `last-access', when applicable.
 If none exist, make a new buffer."
   (if-let ((unshown (set-difference (buffer-list)
-                                    (mapcar #'buffer (window-list)))))
+                                    (mapcan (lambda (window)
+                                              (copy-list (window-page-buffers window)))
+                                            (window-list)))))
     (first (sort-by-time unshown))
     (make-buffer)))
 

@@ -931,8 +931,8 @@ The inset shifts the document down and is not a CSS environment variable."
   "Publish the page safe-area inset on BUFFER after navigation."
   (declare (ignore url title))
   (when-let ((window (window buffer)))
-    (when (eq buffer (buffer window))
-      (publish-safe-area-top buffer (window-safe-area-insets window)))))
+    (when (member buffer (nyxt::window-page-buffers window))
+      (publish-safe-area-top buffer (window-safe-area-insets window buffer)))))
 
 (defmethod ffi-buffer-set-safe-area-insets ((buffer prompt-buffer) &key (top 0) (left 0) (bottom 0) (right 0))
   (when-let ((view (and (window buffer)
@@ -1112,14 +1112,18 @@ is read as a pierced CDP tree so those nodes stay in the model."
 (defun update-window-buffer-bounds (window delta)
   "Recalculate the bounds of WINDOW's buffer to match WINDOW."
   (declare (ignore delta))
-  (when (buffer window)
-    (let ((window-bounds (cef:get-content-bounds window)))
-      (cef:set-bounds (buffer window)
-                      :x 0
-                      :y 0
-                      :width (assoc-value window-bounds :width)
-                      :height (assoc-value window-bounds :height)))
-    (nyxt::apply-page-container window)))
+  (when (nyxt::split-buffer window)
+    (cef:set-split-view window (nyxt::split-buffer window)
+                        :ratio (nyxt::split-ratio window)))
+  (unless (nyxt::split-buffer window)
+    (when (buffer window)
+      (let ((window-bounds (cef:get-content-bounds window)))
+        (cef:set-bounds (buffer window)
+                        :x 0
+                        :y 0
+                        :width (assoc-value window-bounds :width)
+                        :height (assoc-value window-bounds :height)))))
+  (nyxt::apply-page-container window))
 
 (defun cef-bounds-geometry (bounds)
   (when bounds
@@ -1377,6 +1381,10 @@ page alone. Clearing VALUE restores the page without a reload."
 
 (define-class cef-window (cef:window)
   ((current-view)
+   (split-view
+    nil
+    :export nil
+    :documentation "The right page view while the window is split vertically.")
    (panel-views-p
     nil
     :documentation "Whether the status, message, and prompt views have been added.
@@ -1568,7 +1576,12 @@ returns to the message loop."
                (ignore-errors (cef:web-contents page))
                (find page (cef:views window)))
       (ignore-errors (cef:remove-view window page :kill-view-p nil))))
-  (setf (current-view window) nil)
+  (when-let ((page (split-view window)))
+    (when (and (ignore-errors (cef:web-contents page))
+               (find page (cef:views window)))
+      (ignore-errors (cef:remove-view window page :kill-view-p nil))))
+  (setf (current-view window) nil
+        (split-view window) nil)
   (cef:kill window))
 
 (defmethod ffi-window-to-foreground ((window cef-window))
@@ -1593,22 +1606,88 @@ returns to the message loop."
                                 :left))
   buffer)
 
+(defmethod ffi-window-split-supported-p ((window cef-window))
+  (declare (ignore window))
+  t)
+
+(defmethod ffi-window-set-split ((window cef-window) (buffer cef-buffer) ratio)
+  (cef:set-split-view window buffer :ratio ratio)
+  (setf (split-view window) buffer)
+  buffer)
+
+(defmethod ffi-window-clear-split ((window cef-window))
+  (when-let ((view (split-view window)))
+    (cef:set-split-view window nil)
+    (when (find view (cef:views window))
+      (cef:remove-view window view :kill-view-p nil))
+    (setf (split-view window) nil))
+  window)
+
+(defmethod ffi-window-unshow-buffer ((window window) (buffer cef-buffer))
+  "Replace BUFFER's pane and keep the other pane."
+  (unless (typep window 'cef-window)
+    (return-from ffi-window-unshow-buffer (call-next-method)))
+  (cond
+    ((and (split-view window) (eq buffer (split-view window)))
+     (let ((replacement (background-buffer)))
+       (ffi-window-clear-split window)
+       (setf (nyxt::split-buffer window) replacement)
+       (ffi-window-set-split window replacement (nyxt::split-ratio window))
+       (nyxt::apply-page-container window)))
+    ((and (nyxt::split-buffer window)
+          (eq buffer (nyxt::left-pane-buffer window)))
+     (let ((replacement (background-buffer)))
+       (when (and (current-view window)
+                  (find (current-view window) (cef:views window)))
+         (cef:remove-view window (current-view window) :kill-view-p nil))
+       (cef:add-content-view window replacement :side :page)
+       (setf (current-view window) replacement
+             (nyxt::left-pane-buffer window) replacement)
+       (cef:set-split-view window (split-view window)
+                           :ratio (nyxt::split-ratio window))
+       (nyxt::apply-page-container window)))
+    ((eq buffer (buffer window))
+     (ffi-window-set-buffer window (background-buffer) :focus nil)))
+  buffer)
+
 (defmethod ffi-window-set-buffer ((window cef-window)
                                   (buffer cef-buffer)
                                   &key (focus t))
-  (when (and (current-view window)
-             (not (eq (current-view window) buffer)))
-    (cef:remove-view window (current-view window) :kill-view-p nil))
-  (unless (and (eq (current-view window) buffer)
-               (find buffer (cef:views window)))
-    (cef:add-content-view window buffer :side :page))
+  (cond
+    ((and (split-view window)
+          (or (eq buffer (split-view window))
+              (eq buffer (current-view window))
+              (eq buffer (nyxt::left-pane-buffer window))))
+     nil)
+    ((and (split-view window)
+          (eq (buffer window) (split-view window)))
+     (ffi-window-clear-split window)
+     (setf (nyxt::split-buffer window) buffer)
+     (ffi-window-set-split window buffer (nyxt::split-ratio window)))
+    ((nyxt::split-buffer window)
+     (when (and (current-view window)
+                (not (eq (current-view window) buffer)))
+       (cef:remove-view window (current-view window) :kill-view-p nil))
+     (unless (find buffer (cef:views window))
+       (cef:add-content-view window buffer :side :page))
+     (setf (current-view window) buffer
+           (nyxt::left-pane-buffer window) buffer)
+     (cef:set-split-view window (split-view window)
+                         :ratio (nyxt::split-ratio window)))
+    (t
+     (when (and (current-view window)
+                (not (eq (current-view window) buffer)))
+       (cef:remove-view window (current-view window) :kill-view-p nil))
+     (unless (and (eq (current-view window) buffer)
+                  (find buffer (cef:views window)))
+       (cef:add-content-view window buffer :side :page))
+     (setf (current-view window) buffer)))
   (unless (panel-views-p window)
     (place-panel-views window)
     (setf (panel-views-p window) t)
     (nyxt::print-status (status-buffer window))
     (ffi-print-message (message-buffer window) "Ready."))
   (when focus (ffi-focus-buffer buffer))
-  (setf (current-view window) buffer)
   (nyxt::apply-page-container window)
   buffer)
 

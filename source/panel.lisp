@@ -553,9 +553,12 @@ The header still names the panel from its title."))
   "When non-nil, push page layout and scrollbars clear of floating panels and bars.")
 
 (export-always 'window-safe-area-insets)
-(-> window-safe-area-insets (window) (values integer integer integer integer &optional))
-(defun window-safe-area-insets (window)
-  "Return the top, left, bottom, and right safe-area insets for WINDOW's active page."
+(-> window-safe-area-insets (window &optional t)
+    (values integer integer integer integer &optional))
+(defun window-safe-area-insets (window &optional pane)
+  "Return the top, left, bottom, and right safe-area insets for PANE.
+PANE defaults to WINDOW's focused page. A split pane keeps the window's
+outer insets and uses a small inset on the edge that meets the other pane."
   (if (or (null window)
           (not *push-occluded-page-elements-p*)
           (page-fullscreen-p window))
@@ -570,7 +573,8 @@ The header still names the panel from its title."))
                            0)
                        (or (alex:when-let ((prompt (first (active-prompt-buffers window))))
                              (ffi-height prompt))
-                           0))))
+                           0)))
+            (pane (or pane (buffer window))))
         (dolist (panel (panel-buffers window))
           (when (and (panel-buffer-p panel)
                      (visible-p panel)
@@ -578,10 +582,15 @@ The header still names the panel from its title."))
             (ecase (side panel)
               (:left (incf left (max 0 (width panel))))
               (:right (incf right (max 0 (width panel)))))))
-        (values 12
-                (if (plusp left) left 12)
-                (max 0 bottom)
-                (if (plusp right) right 12)))))
+        (let ((left-inset (if (plusp left) left 12))
+              (right-inset (if (plusp right) right 12)))
+          (cond
+            ((and (split-buffer window) (eq pane (split-buffer window)))
+             (values 12 6 (max 0 bottom) right-inset))
+            ((split-buffer window)
+             (values 12 left-inset (max 0 bottom) 6))
+            (t
+             (values 12 left-inset (max 0 bottom) right-inset)))))))
 
 (-> page-adjacent-sides (window) (values boolean boolean &optional))
 (defun page-adjacent-sides (window)
@@ -701,7 +710,7 @@ The header still names the panel from its title."))
                                      :tint-color tint-color
                                      :tint-alpha tint-alpha
                                      :border-alpha 0.0))
-    (when-let ((page (buffer window)))
+    (dolist (page (window-page-buffers window))
       (when (and (web-buffer-p page)
                  (not (panel-buffer-p page))
                  (not (dead-buffer-p page)))
@@ -711,7 +720,7 @@ The header still names the panel from its title."))
         (when (and *browser* (theme *browser*))
           (ffi-buffer-set-background-color page (theme:background-color (theme *browser*))))
         (multiple-value-bind (top left bottom right)
-            (window-safe-area-insets window)
+            (window-safe-area-insets window page)
           (ffi-buffer-set-safe-area-insets page
                                            :top top
                                            :left left
@@ -991,8 +1000,8 @@ The status bar and the message bar are kept out of the buffer table, so
 (-> clear-focus-beacons (window) t)
 (defun clear-focus-beacons (window)
   "Take every focus flash off WINDOW."
-  (dolist (buffer (append (list (buffer window)
-                                (status-buffer window)
+  (dolist (buffer (append (window-page-buffers window)
+                          (list (status-buffer window)
                                 (message-buffer window))
                           (panel-buffers window)
                           (active-prompt-buffers window)))
@@ -1063,11 +1072,13 @@ The page, panels, prompt, status bar, and message bar all flash."
                         :width (screen-rect-width rect)
                         :height height))))
 
-(-> layout-screen-rects (t integer integer &key (:left-panels list) (:right-panels list) (:bars list))
+(-> layout-screen-rects (t integer integer &key (:left-panels list) (:right-panels list) (:bars list) (:right-page t) (:split-x t))
     (list-of screen-rect))
-(defun layout-screen-rects (page window-width window-height &key left-panels right-panels bars)
+(defun layout-screen-rects (page window-width window-height
+                            &key left-panels right-panels bars right-page split-x)
   "Return the visible rectangles of PAGE, the side panels, and the bars.
-Panels are clipped to the area above the bars. PAGE fills what the panels leave."
+Panels are clipped to the area above the bars. PAGE fills what the panels leave.
+RIGHT-PAGE, when set, is the pane to the right of SPLIT-X."
   (let* ((bottom (if bars
                      (reduce #'min bars :key #'screen-rect-y)
                      window-height))
@@ -1086,9 +1097,21 @@ Panels are clipped to the area above the bars. PAGE fills what the panels leave.
                                         :x left-edge
                                         :y 0
                                         :width page-width
-                                        :height bottom))))
+                                        :height bottom)))
+         (right-rect nil))
+    (when (and right-page split-x page-rect)
+      (let ((cut (max left-edge (min right-edge split-x))))
+        (setf (screen-rect-width page-rect) (max 0 (- cut left-edge)))
+        (unless (plusp (screen-rect-width page-rect))
+          (setf page-rect nil))
+        (when (< cut right-edge)
+          (setf right-rect (make-screen-rect :buffer right-page
+                                             :x cut
+                                             :y 0
+                                             :width (- right-edge cut)
+                                             :height bottom)))))
     (delete nil
-            (append (list page-rect)
+            (append (list page-rect right-rect)
                     (mapcar (lambda (rect) (clip-rect-to-height rect bottom))
                             (append left-panels right-panels))
                     bars))))
@@ -1115,10 +1138,14 @@ Panels are clipped to the area above the bars. PAGE fills what the panels leave.
          (width (ffi-width window))
          (height (ffi-height window)))
     (if (and (integerp width) (integerp height) (plusp width) (plusp height))
-        (layout-screen-rects (buffer window) width height
+        (layout-screen-rects (or (left-pane-buffer window) (buffer window))
+                             width height
                              :left-panels left
                              :right-panels right
-                             :bars bars)
+                             :bars bars
+                             :right-page (split-buffer window)
+                             :split-x (when (split-buffer window)
+                                        (floor (* width (split-ratio window)) 1000)))
         (delete nil (append panel-rects bars)))))
 
 (-> screen-rect-contains-p (screen-rect integer integer) boolean)

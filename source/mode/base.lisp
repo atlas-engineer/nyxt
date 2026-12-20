@@ -119,6 +119,9 @@ This mode is a good candidate to be passed to `make-buffer'."
        "C-h s" 'describe-slot
        "C-h v" 'describe-variable
        "C-d" 'nyxt/mode/download:list-downloads
+       "C-x 3" 'split-pane-vertically
+       "C-x 0" 'close-split-pane
+       "C-x o" 'focus-other-pane
        "C-x 5 2" 'make-window
        "C-x 5 0" 'delete-current-window
        "C-x 5 1" 'delete-window
@@ -157,6 +160,9 @@ This mode is a good candidate to be passed to `make-buffer'."
        "T" 'nyxt/mode/terminal:terminal
        "W" 'make-window
        "C-w C-w" 'make-window
+       "C-w v" 'split-pane-vertically
+       "C-w c" 'close-split-pane
+       "C-w w" 'focus-other-pane
        "C-w q" 'delete-current-window
        "C-w C-q" 'delete-window
        "y u" 'copy-url

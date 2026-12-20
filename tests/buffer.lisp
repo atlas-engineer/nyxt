@@ -131,6 +131,18 @@
       (assert-eq :page (toward :status :up))
       (assert-eq :message (toward :status :down))
       (assert-eq :status (toward :left :down))))
+  (let* ((rects (nyxt::layout-screen-rects :left 800 400
+                                           :right-page :right
+                                           :split-x 400)))
+    (assert-eql 0 (nyxt::screen-rect-x (find :left rects :key #'nyxt::screen-rect-buffer)))
+    (assert-eql 400 (nyxt::screen-rect-width (find :left rects :key #'nyxt::screen-rect-buffer)))
+    (assert-eql 400 (nyxt::screen-rect-x (find :right rects :key #'nyxt::screen-rect-buffer)))
+    (assert-eql 400 (nyxt::screen-rect-width (find :right rects :key #'nyxt::screen-rect-buffer)))
+    (assert-eq :right
+               (nyxt::screen-rect-buffer
+                (nyxt::screen-rect-in-direction
+                 (find :left rects :key #'nyxt::screen-rect-buffer)
+                 rects :right)))))
   (let* ((page (nyxt::make-screen-rect :buffer :page :x 0 :y 0 :width 800 :height 400))
          (prompt (nyxt::make-screen-rect :buffer :prompt :x 0 :y 420 :width 800 :height 40)))
     (assert-eq :prompt
