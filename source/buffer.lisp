@@ -924,34 +924,54 @@ without walking the rest of the page."
   "Stamp BUFFER's live elements with the same identifiers as the document model.
 Commands that find a page node by `nyxt-identifier' call this first. Ordinary
 document reads do not, because walking every node is the slow part of a large page.
-A page that is already stamped and unchanged is left alone."
+A page that is already stamped and unchanged is left alone.
+The same walk records each stamped element in `window.nyxtElementsById', so a
+later mark can find the node without querying the page again."
   (ps-eval :buffer buffer
-    (unless (and (ps:@ document body)
-                 (ps:chain document body (has-attribute "nyxt-identifier"))
-                 (ps:@ window nyxt-model-observer)
-                 (not (ps:@ window nyxt-model-dirty)))
-      (defvar nyxt-identifier-counter 0)
-      (defun add-nyxt-identifiers (node)
-        (when (and node (ps:@ node has-attribute))
-          (ps:chain node (set-attribute "nyxt-identifier"
-                                        (ps:stringify nyxt-identifier-counter)))
-          (incf nyxt-identifier-counter)
-          (let ((children (if (and (ps:@ node shadow-root)
-                                   (ps:@ node shadow-root children))
-                              (ps:chain *array
-                                        (from (ps:@ node shadow-root children))
-                                        (concat (ps:chain *array
-                                                          (from (ps:@ node children)))))
-                              (ps:@ node children))))
-            (when children
-              (dolist (child children)
-                (add-nyxt-identifiers child))))
-          (when (ps:@ node shadow-root)
-            (ps:chain node (set-attribute "nyxt-shadow-root" ""))))
-        nyxt-identifier-counter)
-      (when (ps:@ document body)
-        (setf nyxt-identifier-counter
-              (add-nyxt-identifiers (ps:chain document body)))))))
+    (defun nyxt-identifier-children (node)
+      (if (and (ps:@ node shadow-root)
+               (ps:@ node shadow-root children))
+          (ps:chain *array
+                    (from (ps:@ node shadow-root children))
+                    (concat (ps:chain *array
+                                      (from (ps:@ node children)))))
+          (ps:@ node children)))
+    (defun remember-nyxt-identifier (node)
+      (when (and node (ps:@ node has-attribute)
+                 (ps:chain node (has-attribute "nyxt-identifier")))
+        (setf (ps:getprop (ps:@ window nyxt-elements-by-id)
+                          (ps:chain node (get-attribute "nyxt-identifier")))
+              node)
+        (let ((children (nyxt-identifier-children node)))
+          (when children
+            (dolist (child children)
+              (remember-nyxt-identifier child))))))
+    (if (and (ps:@ document body)
+             (ps:chain document body (has-attribute "nyxt-identifier"))
+             (ps:@ window nyxt-model-observer)
+             (not (ps:@ window nyxt-model-dirty)))
+        (unless (ps:@ window nyxt-elements-by-id)
+          (setf (ps:@ window nyxt-elements-by-id) (ps:create))
+          (remember-nyxt-identifier (ps:@ document body)))
+        (progn
+          (defvar nyxt-identifier-counter 0)
+          (setf (ps:@ window nyxt-elements-by-id) (ps:create))
+          (defun add-nyxt-identifiers (node)
+            (when (and node (ps:@ node has-attribute))
+              (let ((id (ps:stringify nyxt-identifier-counter)))
+                (ps:chain node (set-attribute "nyxt-identifier" id))
+                (setf (ps:getprop (ps:@ window nyxt-elements-by-id) id) node))
+              (incf nyxt-identifier-counter)
+              (let ((children (nyxt-identifier-children node)))
+                (when children
+                  (dolist (child children)
+                    (add-nyxt-identifiers child))))
+              (when (ps:@ node shadow-root)
+                (ps:chain node (set-attribute "nyxt-shadow-root" ""))))
+            nyxt-identifier-counter)
+          (when (ps:@ document body)
+            (setf nyxt-identifier-counter
+                  (add-nyxt-identifiers (ps:chain document body))))))))
 
 (export-always 'update-document-model)
 (defun update-document-model (&key buffer)
