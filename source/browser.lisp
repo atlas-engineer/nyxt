@@ -177,6 +177,12 @@ prompt buffer.")
     :type cookie-policy
     :documentation "Cookie policy of new buffers.
 Valid values are `:accept', `:never' and `:no-third-party'.")
+   (proxy-server
+    nil
+    :type (maybe string)
+    :documentation "Proxy server URL for HTTP(S) requests, for example
+\"http://127.0.0.1:7890\". NIL (the default) connects directly. Applied
+when the renderer starts; changing it at runtime has no effect.")
    (check-for-updates-p
     t
     :type boolean

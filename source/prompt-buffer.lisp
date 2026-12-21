@@ -328,6 +328,9 @@ A `user-interface:element'.")
           :color ,theme:on-background-color)
         `(".source-name button:hover"
           :background-color ,theme:background-color-)
+        '(".source-name button.disabled"
+          :opacity "0.4"
+          :pointer-events "none")
         '("#next-source, #previous-source"
           :width "8px")
         '("#previous-source"
@@ -923,21 +926,27 @@ already strings is left alone."
                         :modes (enabled-modes prompt-buffer))))
 
 (-> prompt-command-button (prompt-buffer &key (:id string) (:label string)
-                                         (:raw t) (:command t))
+                                         (:raw t) (:command t)
+                                         (:disabled-p boolean))
     t)
-(defun prompt-command-button (prompt-buffer &key id label raw command)
+(defun prompt-command-button (prompt-buffer
+                              &key id label raw command disabled-p)
   "Return a button that runs COMMAND in PROMPT-BUFFER.
-LABEL is the tooltip. RAW is the button body, such as an icon."
+LABEL is the tooltip. RAW is the button body, such as an icon.
+When DISABLED-P, the button is grayed out and does nothing."
   (make-instance 'user-interface:button
                  :id id
+                 :html-class (if disabled-p "button disabled" "button")
                  :alt-text label
                  :raw raw
-                 :action (ps:ps
-                           (nyxt/ps:lisp-eval
-                            (:title id
-                             :buffer prompt-buffer)
-                            (funcall (sym:resolve-symbol command :command)
-                                     prompt-buffer)))))
+                 :action (if disabled-p
+                             ""
+                             (ps:ps
+                               (nyxt/ps:lisp-eval
+                                (:title id
+                                 :buffer prompt-buffer)
+                                (funcall* (sym:resolve-symbol command :command)
+                                         prompt-buffer))))))
 
 (-> prompt-attributes-button (prompt-buffer prompter:source) t)
 (defun prompt-attributes-button (prompt-buffer source)
@@ -974,27 +983,33 @@ LABEL is the tooltip. RAW is the button body, such as an icon."
 
 (-> prompt-source-header (prompt-buffer prompter:source) t)
 (defun prompt-source-header (prompt-buffer source)
-  "Return SOURCE's heading: its navigation, its name, and its count."
-  (let ((main (make-instance
-               'user-interface:element
-               :tag :div
-               :children (list (prompt-command-button
-                                prompt-buffer
-                                :id "next-source"
-                                :label (prompt-command-label
-                                        prompt-buffer :next-source "Next source")
-                                :raw (gethash "down.svg" *static-data*)
-                                :command :next-source)
-                               (prompt-command-button
-                                prompt-buffer
-                                :id "previous-source"
-                                :label (prompt-command-label
-                                        prompt-buffer :previous-source
-                                        "Previous source")
-                                :raw (gethash "up.svg" *static-data*)
-                                :command :previous-source)
-                               (prompt-source-name source)
-                               (prompt-source-count prompt-buffer source)))))
+  "Return SOURCE's heading: its navigation, its name, and its count.
+The navigation buttons are disabled when there is a single source."
+  (let* ((single-source-p (null (rest (prompter:sources prompt-buffer))))
+         (main (make-instance
+                'user-interface:element
+                :tag :div
+                :children (list (prompt-command-button
+                                 prompt-buffer
+                                 :id "next-source"
+                                 :label (prompt-command-label
+                                         prompt-buffer
+                                         :next-source
+                                         "Next source")
+                                 :raw (gethash "down.svg" *static-data*)
+                                 :command :next-source
+                                 :disabled-p single-source-p)
+                                (prompt-command-button
+                                 prompt-buffer
+                                 :id "previous-source"
+                                 :label (prompt-command-label
+                                         prompt-buffer :previous-source
+                                         "Previous source")
+                                 :raw (gethash "up.svg" *static-data*)
+                                 :command :previous-source
+                                 :disabled-p single-source-p)
+                                (prompt-source-name source)
+                                (prompt-source-count prompt-buffer source)))))
     (make-instance
      'user-interface:element
      :tag :div

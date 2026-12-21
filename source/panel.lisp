@@ -595,81 +595,140 @@ The header still names the panel from its title."))
           (:right (setf right t)))))
     (values left right)))
 
+(defvar *container-state* (make-hash-table :test #'eq :weakness :key)
+  "Last container configuration applied, per window.
+`apply-page-container' runs on every window resize and prompt redraw;
+most of its native setters then receive unchanged values. Caching the
+last applied state lets it skip those redundant FFI calls.")
+
+(-> container-state (t t) t)
+(defun container-state (window key)
+  "Return KEY's last applied state for WINDOW, or NIL."
+  (rest (assoc key (gethash window *container-state*) :test #'eq)))
+
+(defun (setf container-state) (value window key)
+  "Record VALUE as KEY's state for WINDOW and return VALUE."
+  (let ((alist (gethash window *container-state*)))
+    (setf (gethash window *container-state*)
+          (acons key value (remove key alist :key #'first :test #'eq))))
+  value)
+
+(defmacro with-container-state ((window key state) &body body)
+  "Run BODY only when STATE differs from the last STATE applied.
+WINDOW and KEY identify the state. The state is recorded only after BODY
+succeeds, so a failing native call is retried on the next invocation."
+  (alex:with-gensyms (new-state)
+    `(let ((,new-state ,state))
+       (unless (equal ,new-state (container-state ,window ,key))
+         (prog1 (progn ,@body)
+           (setf (container-state ,window ,key) ,new-state))))))
+
 (-> apply-panel-containers (window) t)
 (defun apply-panel-containers (window)
   "Inset, round, and blur WINDOW's visible side panels."
   (when window
-    (let ((page-fullscreen-p (page-fullscreen-p window))
-          (left-seen nil)
-          (right-seen nil))
-      (dolist (panel (panel-buffers window))
-        (when (and (panel-buffer-p panel)
-                   (visible-p panel)
-                   (not (dead-buffer-p panel)))
-          (let ((first-on-side-p (ecase (side panel)
-                                   (:left (prog1 (not left-seen) (setf left-seen t)))
-                                   (:right (prog1 (not right-seen) (setf right-seen t))))))
-            (ffi-buffer-set-background-color panel "transparent")
-            (if page-fullscreen-p
-                (progn
-                  (ffi-buffer-set-corner-radius panel 0)
-                  (ffi-buffer-set-background-blur panel 0)
-                  (ffi-buffer-set-insets panel :top 0 :left 0 :bottom 0 :right 0))
-                (progn
-                  (ecase (side panel)
-                    (:left
-                     (ffi-buffer-set-insets panel
-                                            :top 12
-                                            :left (if first-on-side-p 12 0)
-                                            :bottom 0
-                                            :right 12))
-                    (:right
-                     (ffi-buffer-set-insets panel
-                                            :top 12
-                                            :left 12
-                                            :bottom 0
-                                            :right (if first-on-side-p 12 0))))
-                  (ffi-buffer-set-corner-radius panel 6)
-                  (ffi-buffer-set-background-blur panel 20))))))))
+    (let ((page-fullscreen-p (page-fullscreen-p window)))
+      (with-container-state
+          (window :panels
+           (cons page-fullscreen-p
+                 (loop for panel in (panel-buffers window)
+                       when (and (panel-buffer-p panel)
+                                 (visible-p panel)
+                                 (not (dead-buffer-p panel)))
+                         collect (list (id panel) (side panel)))))
+        (let ((left-seen nil)
+              (right-seen nil))
+          (dolist (panel (panel-buffers window))
+            (when (and (panel-buffer-p panel)
+                       (visible-p panel)
+                       (not (dead-buffer-p panel)))
+              (let ((first-on-side-p
+                      (ecase (side panel)
+                        (:left (prog1 (not left-seen)
+                                 (setf left-seen t)))
+                        (:right (prog1 (not right-seen)
+                                  (setf right-seen t))))))
+                (ffi-buffer-set-background-color panel "transparent")
+                (if page-fullscreen-p
+                    (progn
+                      (ffi-buffer-set-corner-radius panel 0)
+                      (ffi-buffer-set-background-blur panel 0)
+                      (ffi-buffer-set-insets panel
+                                             :top 0 :left 0 :bottom 0 :right 0))
+                    (progn
+                      (ecase (side panel)
+                        (:left
+                         (ffi-buffer-set-insets panel
+                                                :top 12
+                                                :left (if first-on-side-p 12 0)
+                                                :bottom 0
+                                                :right 12))
+                        (:right
+                         (ffi-buffer-set-insets panel
+                                                :top 12
+                                                :left 12
+                                                :bottom 0
+                                                :right (if first-on-side-p
+                                                           12
+                                                           0))))
+                      (ffi-buffer-set-corner-radius panel 6)
+                      (ffi-buffer-set-background-blur panel 20))))))))))
   nil)
 
 (-> apply-status-container (window) t)
 (defun apply-status-container (window)
   "Inset, round, and blur WINDOW's status and message bars."
-  (when-let ((status (and window (status-buffer window))))
-    (ffi-buffer-set-background-color status "transparent")
-    (if (page-fullscreen-p window)
-        (progn
-          (ffi-buffer-set-corner-radius status 0)
-          (ffi-buffer-set-background-blur status 0)
-          (ffi-buffer-set-insets status :top 0 :left 0 :bottom 0 :right 0))
-        (progn
-          (ffi-buffer-set-insets status :top 12 :left 12 :bottom 5 :right 12)
-          (ffi-buffer-set-corner-radius status 6)
-          (ffi-buffer-set-background-blur status 20))))
-  (when-let ((message (and window (message-buffer window))))
-    (ffi-buffer-set-background-color message "transparent")
-    (ffi-buffer-set-corner-radius message 0)
-    (ffi-buffer-set-background-blur message 0)
-    (if (page-fullscreen-p window)
-        (ffi-buffer-set-insets message :top 0 :left 0 :bottom 0 :right 0)
-        (ffi-buffer-set-insets message :top 0 :left 12 :bottom 0 :right 12)))
+  (when window
+    (let ((status (status-buffer window))
+          (message (message-buffer window)))
+      (with-container-state
+          (window :status
+           (list (page-fullscreen-p window)
+                 (and status (id status))
+                 (and message (id message))))
+        (when status
+          (ffi-buffer-set-background-color status "transparent")
+          (if (page-fullscreen-p window)
+              (progn
+                (ffi-buffer-set-corner-radius status 0)
+                (ffi-buffer-set-background-blur status 0)
+                (ffi-buffer-set-insets status
+                                       :top 0 :left 0 :bottom 0 :right 0))
+              (progn
+                (ffi-buffer-set-insets status
+                                       :top 12 :left 12 :bottom 5 :right 12)
+                (ffi-buffer-set-corner-radius status 6)
+                (ffi-buffer-set-background-blur status 20))))
+        (when message
+          (ffi-buffer-set-background-color message "transparent")
+          (ffi-buffer-set-corner-radius message 0)
+          (ffi-buffer-set-background-blur message 0)
+          (if (page-fullscreen-p window)
+              (ffi-buffer-set-insets message
+                                     :top 0 :left 0 :bottom 0 :right 0)
+              (ffi-buffer-set-insets message
+                                     :top 0 :left 12 :bottom 0 :right 12))))))
   nil)
 
 (-> apply-prompt-container (window) t)
 (defun apply-prompt-container (window)
   "Inset, round, and blur WINDOW's active prompt."
   (when-let ((prompt (first (and window (active-prompt-buffers window)))))
-    (ffi-buffer-set-background-color prompt "transparent")
-    (if (page-fullscreen-p window)
-        (progn
-          (ffi-buffer-set-corner-radius prompt 0)
-          (ffi-buffer-set-background-blur prompt 0)
-          (ffi-buffer-set-insets prompt :top 0 :left 0 :bottom 0 :right 0))
-        (progn
-          (ffi-buffer-set-insets prompt :top 12 :left 12 :bottom 0 :right 12)
-          (ffi-buffer-set-corner-radius prompt 6)
-          (ffi-buffer-set-background-blur prompt 20))))
+    (with-container-state
+        (window :prompt
+         (list (page-fullscreen-p window) (id prompt)))
+      (ffi-buffer-set-background-color prompt "transparent")
+      (if (page-fullscreen-p window)
+          (progn
+            (ffi-buffer-set-corner-radius prompt 0)
+            (ffi-buffer-set-background-blur prompt 0)
+            (ffi-buffer-set-insets prompt
+                                   :top 0 :left 0 :bottom 0 :right 0))
+          (progn
+            (ffi-buffer-set-insets prompt
+                                   :top 12 :left 12 :bottom 0 :right 12)
+            (ffi-buffer-set-corner-radius prompt 6)
+            (ffi-buffer-set-background-blur prompt 20)))))
   nil)
 
 (-> apply-page-container (window) t)
@@ -690,33 +749,43 @@ The header still names the panel from its title."))
                                         (theme:background-color theme))))
                            "#FFFFFF"))
            (tint-alpha (if fullscreen-p 0.0 (if dark-p 0.84 0.82))))
-      (ffi-window-set-viewport-frame window
-                                     :enabled-p t
-                                     :top (if fullscreen-p 0 12)
-                                     :left (if fullscreen-p 0 12)
-                                     :bottom 0
-                                     :right (if fullscreen-p 0 12)
-                                     :corner-radius (if fullscreen-p 0 6)
-                                     :blur-radius (if fullscreen-p 0 26)
-                                     :tint-color tint-color
-                                     :tint-alpha tint-alpha
-                                     :border-alpha 0.0))
+      (with-container-state
+          (window :viewport-frame
+           (list fullscreen-p tint-color tint-alpha))
+        (ffi-window-set-viewport-frame window
+                                       :enabled-p t
+                                       :top (if fullscreen-p 0 12)
+                                       :left (if fullscreen-p 0 12)
+                                       :bottom 0
+                                       :right (if fullscreen-p 0 12)
+                                       :corner-radius (if fullscreen-p 0 6)
+                                       :blur-radius (if fullscreen-p 0 26)
+                                       :tint-color tint-color
+                                       :tint-alpha tint-alpha
+                                       :border-alpha 0.0)))
     (when-let ((page (buffer window)))
       (when (and (web-buffer-p page)
                  (not (panel-buffer-p page))
                  (not (dead-buffer-p page)))
-        (ffi-buffer-set-insets page :top 0 :left 0 :bottom 0 :right 0)
-        (ffi-buffer-set-corner-radius page 0)
-        (ffi-buffer-set-background-blur page 0)
+        (with-container-state (window :page-frame (list (id page)))
+          (ffi-buffer-set-insets page
+                                 :top 0 :left 0 :bottom 0 :right 0)
+          (ffi-buffer-set-corner-radius page 0)
+          (ffi-buffer-set-background-blur page 0))
         (when (and *browser* (theme *browser*))
-          (ffi-buffer-set-background-color page (theme:background-color (theme *browser*))))
+          (let ((color (theme:background-color (theme *browser*))))
+            (with-container-state (window :page-background
+                                    (list (id page) color))
+              (ffi-buffer-set-background-color page color))))
         (multiple-value-bind (top left bottom right)
             (window-safe-area-insets window)
-          (ffi-buffer-set-safe-area-insets page
-                                           :top top
-                                           :left left
-                                           :bottom bottom
-                                           :right right)))))
+          (with-container-state (window :page-safe-area
+                                  (list (id page) top left bottom right))
+            (ffi-buffer-set-safe-area-insets page
+                                             :top top
+                                             :left left
+                                             :bottom bottom
+                                             :right right))))))
   nil)
 
 (export-always 'enable-panel-buffers)

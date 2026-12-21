@@ -484,6 +484,16 @@ or in the path under `page'."
                                  path)))
           (format nil "~a:~a" scheme path-display)))))
 
+(defun tab-label (buffer)
+  "Return the label shown for BUFFER in the status tab strip."
+  (let* ((url (url buffer))
+         (tab-display-text (if (internal-url-p url)
+                               (format-internal-tab-display-text url)
+                               (quri:uri-domain url))))
+    (if (uiop:emptyp (title buffer))
+        tab-display-text
+        (title buffer))))
+
 (defmethod format-status-tabs ((status status-buffer))
   "Render the open buffers to HTML string suitable for STATUS."
   (let* ((buffers (reverse (buffer-list)))
@@ -492,15 +502,9 @@ or in the path under `page'."
       (loop for buffer in buffers
             collect
             (let* ((buffer-id (id buffer))
-                   (url (url buffer))
-                   (domain (quri:uri-domain url))
-                   (tab-display-text (if (internal-url-p url)
-                                         (format-internal-tab-display-text url)
-                                         domain))
-                   (tab-label (if (uiop:emptyp (title buffer))
-                                  tab-display-text
-                                  (title buffer))))
+                   (tab-label (tab-label buffer)))
               (:span
+               :id (format nil "tab-~d" buffer-id)
                :class (if (eq shown-buffer buffer)
                           "selected-tab tab"
                           "tab")
@@ -541,6 +545,20 @@ or in the path under `page'."
       (setf (ps:@ (nyxt/ps:qs document "#tabs") |innerHTML|)
             (ps:lisp
              (spinneret:with-html-string (format-status-tabs status)))))))
+
+(defmethod update-status-tab ((status status-buffer) (buffer buffer))
+  "Update only BUFFER's tab in STATUS.
+A title change used to redraw every tab; touching one label is O(1)."
+  (when (show-tabs-p status)
+    (ps-eval :async t :buffer status
+      (let ((tab (nyxt/ps:qs document
+                            (ps:lisp (format nil "#tab-~d" (id buffer))))))
+        (when tab
+          (let ((label (nyxt/ps:qs tab ".tab-label"))
+                (text (ps:lisp (tab-label buffer))))
+            (when label
+              (setf (ps:@ label text-content) text))
+            (setf (ps:@ tab title) text)))))))
 
 (defmethod update-status-url ((status status-buffer))
   "Update ONLY the URL to avoid redrawing the whole status buffer."
@@ -591,7 +609,10 @@ The tab list is omitted when `show-tabs-p' is nil."
                   (format-status-modes status))))))
 
 (defmethod show-selected-tab ((status status-buffer))
-  "Scroll the selected tab into view."
+  "Scroll the selected tab into view and let the wheel scroll the tab bar.
+The wheel listener is installed once per rendered status document; the
+tabs container is looked up when a wheel event fires, so tab redraws
+that replace its children do not detach it (issue #3556)."
   (ps-eval :async t :buffer status
     (let ((selected-tab
             (ps:aref
@@ -600,7 +621,27 @@ The tab list is omitted when `show-tabs-p' is nil."
       (if selected-tab
           (ps:chain selected-tab
                     (scroll-into-view (ps:create inline "center"
-                                                 behavior "smooth")))))))
+                                                 behavior "smooth")))))
+    (unless (ps:@ window nyxt-tabs-wheel-listener-p)
+      (setf (ps:@ window nyxt-tabs-wheel-listener-p) t)
+      (ps:chain document
+                (add-event-listener
+                 "wheel"
+                 (lambda (event)
+                   (let ((tabs (nyxt/ps:qs document "#tabs")))
+                     (when (and tabs
+                                (or (ps:chain tabs
+                                              (contains (ps:@ event target)))
+                                    (= (ps:@ event target) tabs)))
+                       (ps:chain event (prevent-default))
+                       (let* ((dy (ps:@ event delta-y))
+                              (dx (ps:@ event delta-x))
+                              (delta (cond ((> dy 0) dy)
+                                           ((< dy 0) dy)
+                                           (t dx))))
+                         (setf (ps:@ tabs scroll-left)
+                               (+ (ps:@ tabs scroll-left) delta))))))
+                 (ps:create :passive false))))))
 
 (defmethod print-status ((status-buffer status-buffer))
   (sera:synchronized ((lisp-url-callbacks status-buffer))
@@ -629,8 +670,7 @@ See `define-setf-handler'."
       (lambda (_) (declare (ignore _))
         (print-status status-buffer)))
     (define-setf-handler document-buffer title status-buffer
-      (lambda (_) (declare (ignore _))
-        (update-status-tabs status-buffer)))
+      (lambda (buffer) (update-status-tab status-buffer buffer)))
     (define-setf-handler window buffer status-buffer
       (lambda (_) (declare (ignore _))
         (update-status-url status-buffer)

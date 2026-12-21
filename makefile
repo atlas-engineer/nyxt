@@ -49,6 +49,15 @@ lisp_files := nyxt.asd $(shell find source libraries tests -type f -name '*.lisp
 nyxt: $(lisp_files) ocicl-install
 	if [ "$(NYXT_RENDERER)" = "cef" ] && [ -n "$(CEF_ROOT)" ]; then \
 		cef_dir="$(call ocicl_system_dir,cl-cef)"; \
+		if [ ! -d "$$cef_dir" ]; then \
+			echo "Error: cl-cef directory $$cef_dir not found (stale ./ocicl from another version or checkout?)." && \
+			echo "Remove ./ocicl and ~/.cache/common-lisp, then rebuild (see INSTALL)." && \
+			exit 1; \
+		fi; \
+		if [ ! -d "$(CEF_ROOT)" ]; then \
+			echo "Error: CEF_ROOT=$(CEF_ROOT) is not a directory. Point it at an unpacked CEF binary distribution for this OS." && \
+			exit 1; \
+		fi; \
 		cmake -S "$$cef_dir" \
 			-B "$$cef_dir/build" \
 			-DCEF_ROOT="$(CEF_ROOT)" && \

@@ -658,6 +658,13 @@ It is an implementation detail and must not be set by the user.")
     0.1
     :type float
     :documentation "The step size for zooming in and out.")
+   (initial-zoom-ratio
+    nil
+    :type (maybe float)
+    :documentation "Zoom ratio applied to BUFFER after its first page load
+finishes, when non-nil. NIL (the default) leaves the renderer default
+untouched. This is the user-facing knob; `zoom-ratio' itself remains an
+implementation detail. See `zoom-page'.")
    (page-scroll-ratio
     0.90
     :type float
@@ -812,7 +819,13 @@ NIL until a capture succeeds. Refreshed when the page finishes loading.")
     nil
     :type (or null vector)
     :documentation "Lossy WebP of the whole document, scaled to fit.
-NIL until a capture succeeds. Cleared when a load starts."))
+NIL until a capture succeeds. Cleared when a load starts.")
+   (keywords-computed-p
+    nil
+    :export nil
+    :documentation "Whether `keywords' has been computed for the current
+document. The extraction is deferred to the first `keywords' access because
+it costs tens of milliseconds on large pages."))
   (:export-class-name-p t)
   (:export-accessor-names-p t)
   (:export-predicate-name-p t)
@@ -898,11 +911,10 @@ Return the created buffer."
       (unless (uiop:emptyp (plump:text dom))
         (setf (document-model buffer) dom)
         (when (web-buffer-p buffer)
-          (setf (keywords buffer)
-                (analysis:extract-keywords
-                 (str:join " "
-                           (map 'list #'plump:text
-                                (clss:select "p" dom))))))))))
+          ;; Invalidate the lazy keyword cache; extraction itself is
+          ;; deferred to the first `keywords' access.
+          (setf (slot-value buffer 'keywords) nil
+                (keywords-computed-p buffer) nil))))))
 
 (export-always 'dead-buffer-p)
 (defun dead-buffer-p (buffer)
@@ -926,18 +938,13 @@ elements, runs `update-document-model'."
       (ps-labels :buffer buffer
         ((%count-dom-elements
           ()
-          (defvar dom-counter 0)
-          (defun count-dom-elements (node)
-            (when node
-              (incf dom-counter)
-              (when (ps:chain node children)
-                (dolist (child (ps:chain node children))
-                  (count-dom-elements child))))
-            dom-counter)
-          (let ((root (nyxt/ps:qs document "html")))
-            (when root
-              (setf dom-counter 0)
-              (count-dom-elements root)))))
+          ;; Native count instead of a recursive JavaScript walk:
+          ;; getElementsByTagName("*") covers html and every descendant,
+          ;; like the old traversal, in browser-native time.
+          (when (nyxt/ps:qs document "html")
+            (ps:@ (ps:chain document
+                            (get-elements-by-tag-name "*"))
+                  length))))
         (if (dead-buffer-p buffer)
             (slot-value buffer 'document-model)
             (let ((value (slot-value buffer 'document-model))
@@ -954,13 +961,25 @@ elements, runs `update-document-model'."
                  (update-document-model :buffer buffer)
                  (slot-value buffer 'document-model))))))))
 
+(defmethod keep-search-marks-p ((buffer buffer))
+  ;; Only document buffers carry search marks; other buffers (e.g. the
+  ;; prompt buffer hosting a nested search) keep none (issue #3755).
+  nil)
+
 (defmethod keywords ((buffer buffer))
   nil)
 
 (defmethod keywords ((buffer web-buffer))
   "Return the terms that best describe the contents of BUFFER.
-They are parsed when the page's document is read. NIL until then, and when
-the page has none."
+They are computed on first use (extraction is expensive on large pages)
+and cached until the document changes. NIL when the page has none."
+  (unless (keywords-computed-p buffer)
+    (when-let ((dom (slot-value buffer 'document-model)))
+      (setf (slot-value buffer 'keywords)
+            (analysis:extract-keywords
+             (str:join " "
+                       (map 'list #'plump:text (clss:select "p" dom))))
+            (keywords-computed-p buffer) t)))
   (slot-value buffer 'keywords))
 
 (define-class keyword-source (prompter:source)
@@ -1057,13 +1076,19 @@ The notion of first element is dictated by `containers:first-item'."
                                 collect (panel-buffers window))))))
 
 (defun buffer-get (id)
-  "Get the `buffer' with the corresponding ID."
-  (or (gethash id (slot-value *browser* 'buffers))
-      (find-if
-       (lambda (prompt-buffer) (eql (id prompt-buffer) id))
-       (mapcan
-        #'active-prompt-buffers
-        (alexandria:hash-table-values (windows *browser*))))))
+  "Get the `buffer' with the corresponding ID.
+Also search the auxiliary buffers of open windows: prompt, status, message,
+and panels."
+  (when *browser*
+    (or (gethash id (slot-value *browser* 'buffers))
+        (loop for window in (window-list)
+              thereis (find id
+                            (delete nil
+                                    (append (active-prompt-buffers window)
+                                            (panel-buffers window)
+                                            (list (status-buffer window)
+                                                  (message-buffer window))))
+                            :key #'id)))))
 
 (defun buffer-set (id buffer)
   "Ensure that entry ID->BUFFER belongs to `buffers' hash table."

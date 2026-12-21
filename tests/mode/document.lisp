@@ -80,7 +80,27 @@
   (assert-true (fboundp 'nyxt/mode/document:add-outline-panel))
   (assert-true (subtypep 'nyxt/mode/document:outline-panel 'panel-buffer)))
 
+(define-test headings-with-current-first-puts-current-first ()
+  (let ((headings '(a b c)))
+    (assert-eq 'b (first (nyxt/mode/document::headings-with-current-first
+                          headings '(150 600 1000 0 100 900))))
+    (assert-eq 'c (first (nyxt/mode/document::headings-with-current-first
+                          headings '(500 1700 2000 0 100 900))))
+    (assert-eq headings (nyxt/mode/document::headings-with-current-first
+                         headings nil))))
+
 (define-test toggle-document-mode ()
   (let ((buffer (make-instance 'modable-buffer)))
     (assert-true (enable-modes* 'nyxt/mode/document:document-mode buffer))
     (assert-true (disable-modes* 'nyxt/mode/document:document-mode buffer))))
+
+(define-test document-mode-reinstalls-mailto-handler ()
+  (let* ((*browser* (make-instance 'browser))
+         (buffer (make-instance 'web-buffer))
+         (mode (find-mode buffer 'nyxt/mode/document:document-mode)))
+    (assert-true (nyxt/mode/document::mailto-handler mode))
+    (disable-modes* 'nyxt/mode/document:document-mode buffer)
+    (assert-false (nyxt/mode/document::mailto-handler mode))
+    (enable-modes* 'nyxt/mode/document:document-mode buffer)
+    (assert-true (nyxt/mode/document::mailto-handler
+                  (find-mode buffer 'nyxt/mode/document:document-mode)))))

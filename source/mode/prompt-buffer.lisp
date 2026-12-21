@@ -287,6 +287,21 @@ command does nothing there."
             attributes)
       (prompt-render-suggestions prompt-buffer))))
 
+(define-command-prompt attributes-display-all
+    (prompt-buffer &key (source (current-source prompt-buffer)))
+  "Display all prompter attributes of SOURCE."
+  (unless (typep source 'prompter:composite-source)
+    (setf (prompter:active-attributes-keys source)
+          (prompter:attributes-keys-non-default source))
+    (prompt-render-suggestions prompt-buffer)))
+
+(define-command-prompt attributes-display-none
+    (prompt-buffer &key (source (current-source prompt-buffer)))
+  "Display no prompter attribute of SOURCE."
+  (unless (typep source 'prompter:composite-source)
+    (setf (prompter:active-attributes-keys source) '())
+    (prompt-render-suggestions prompt-buffer)))
+
 (define-class prompt-buffer-command-source (command-source)
   ((prompter:name "Prompt buffer commands")
    (parent-prompt-buffer (error "Parent prompt buffer required"))

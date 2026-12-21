@@ -19,6 +19,65 @@
     (assert-true (nyxt::dead-buffer-p first-buffer))
     (assert-false (nyxt::dead-buffer-p second-buffer))))
 
+(define-test buffer-get-finds-auxiliary-buffers ()
+  (let* ((*browser* (make-instance 'browser))
+         (page (make-instance 'web-buffer))
+         (window (make-instance 'window :buffer page)))
+    (setf (gethash (id window) (nyxt::windows *browser*)) window)
+    (assert-eq page (nyxt::buffer-get (id page)))
+    (assert-eq (status-buffer window)
+               (nyxt::buffer-get (id (status-buffer window))))
+    (assert-eq (message-buffer window)
+               (nyxt::buffer-get (id (message-buffer window))))
+    (let ((*browser* nil))
+      (assert-false (nyxt::buffer-get (id page))))))
+
+(define-test apply-status-container-allows-missing-buffers ()
+  (let* ((*browser* (make-instance 'browser))
+         (window (make-instance 'window :buffer (make-instance 'web-buffer))))
+    (setf (slot-value window 'status-buffer) nil
+          (slot-value window 'message-buffer) nil)
+    (assert-equal nil (nyxt::apply-status-container window))))
+
+(define-test tab-label-prefers-title ()
+  "The status tab label is the title, or the domain/display text when empty."
+  (let* ((*browser* (make-instance 'browser))
+         (buffer (make-instance 'buffer
+                                :url (quri:uri "https://example.org/page"))))
+    (assert-string= "example.org" (nyxt::tab-label buffer))
+    (setf (title buffer) "My Page")
+    (assert-string= "My Page" (nyxt::tab-label buffer))
+    (setf (title buffer) "")
+    (setf (url buffer) (quri:uri "nyxt:new"))
+    (assert-true (stringp (nyxt::tab-label buffer)))))
+
+(define-test keywords-are-computed-lazily ()
+  "Keyword extraction runs on first access and is cached."
+  (let* ((*browser* (make-instance 'browser))
+         (buffer (make-instance 'web-buffer)))
+    (setf (nyxt::document-model buffer)
+          (plump:parse "<p>nyxt nyxt browser keywords extraction test</p>"))
+    (assert-false (nyxt::keywords-computed-p buffer))
+    (let ((first (nyxt::keywords buffer)))
+      (assert-true (nyxt::keywords-computed-p buffer))
+      (assert-true (not (null first)))
+      (assert-eq first (nyxt::keywords buffer)))))
+
+(define-test container-state-skips-unchanged ()
+  "`with-container-state' runs a body once per distinct state."
+  (let ((window (make-instance 'buffer))
+        (runs 0))
+    (flet ((apply-state (state)
+             (nyxt::with-container-state (window :test state)
+               (incf runs))))
+      (apply-state 1)
+      (apply-state 1)         ; skipped
+      (apply-state 2)         ; runs
+      (apply-state 1)         ; runs again: last state was 2
+      (apply-state 2))
+    (assert= 4 runs)
+    (assert-equal 2 (nyxt::container-state window :test))))
+
 (define-test panel-buffer-base-mode ()
   (let* ((*browser* (make-instance 'browser))
          (panel (make-instance 'panel-buffer)))

@@ -416,7 +416,12 @@ EPHEMERAL-P keeps cookies and site data in memory."
                        (make-instance 'webkit-website-data-manager))))
          (cookie-manager (webkit:webkit-web-context-get-cookie-manager context))
          (gtk-extensions-path (files:expand (make-instance 'gtk-extensions-directory))))
-    (webkit:webkit-web-context-set-spell-checking-enabled context t)
+    ;; Spell checking is opt-in via `spell-check-mode'; the mode enables the
+    ;; shared web context while at least one buffer wants it.
+    (when-let ((proxy (and *browser* (proxy-server *browser*))))
+      (webkit:webkit-web-context-set-network-proxy-settings
+       context :webkit-network-proxy-mode-custom
+       (webkit:webkit-network-proxy-settings-new proxy (cffi:null-pointer))))
     ;; Need to set the initial language list.
     (let ((pointer (cffi:foreign-alloc :string
                                        :initial-contents (list (or (uiop:getenv "LANG")
@@ -2203,6 +2208,37 @@ non-null pointer."
 (define-ffi-settings-accessor media-enabled-p webkit:webkit-settings-enable-media)
 (define-ffi-settings-accessor auto-load-image-enabled-p webkit:webkit-settings-auto-load-images)
 
+(defvar *spell-checking-buffers* (make-hash-table :test #'eq :weakness :key)
+  "Weak map from buffers to the web context they enabled spell checking on.
+WebKit exposes spell checking per web context, which several buffers can
+share; keep the context enabled while a live buffer wants it.")
+
+(defun context-spell-checking-enabled-p (context)
+  "Return non-nil when a buffer using CONTEXT enabled spell checking."
+  (let ((enabled-p nil))
+    (maphash (lambda (buffer buffer-context)
+               (declare (ignore buffer))
+               (when (eq buffer-context context)
+                 (setf enabled-p t)))
+             *spell-checking-buffers*)
+    enabled-p))
+
+(define-ffi-method ffi-buffer-spell-checking-enabled-p ((buffer gtk-buffer))
+  (when-let ((view (gtk-object buffer)))
+    (webkit:webkit-web-context-get-spell-checking-enabled
+     (webkit:webkit-web-view-web-context view))))
+(define-ffi-method (setf ffi-buffer-spell-checking-enabled-p)
+    (value (buffer gtk-buffer))
+  (when-let ((view (gtk-object buffer)))
+    (let ((context (webkit:webkit-web-view-web-context view)))
+      (sera:synchronized (*spell-checking-buffers*)
+        (if value
+            (setf (gethash buffer *spell-checking-buffers*) context)
+            (remhash buffer *spell-checking-buffers*))
+        (webkit:webkit-web-context-set-spell-checking-enabled
+         context (context-spell-checking-enabled-p context)))))
+  value)
+
 (defmethod ffi-buffer-blocked-hosts ((buffer gtk-buffer))
   (blocked-hosts buffer))
 
@@ -2349,17 +2385,59 @@ WebKit's filter language accepts a restricted regular expression."
 ;; https://stackoverflow.com/questions/47098206/pdf-js-downloading-as-document-pdf-instead-of-filename .
 ;; Here we restore the original file name from an URL if a suggested
 ;; file name looks suspicious.
-(sera:-> maybe-fix-pdfjs-filename (string quri:uri)
+(sera:-> safe-pdf-name ((maybe string)) (values (maybe string) &optional))
+(defun safe-pdf-name (name)
+  "Return NAME usable as a PDF file name, or NIL.
+Path separators and control characters are replaced with spaces; Windows
+reserved device names are prefixed with an underscore."
+  (when (stringp name)
+    (let* ((clean
+             (string-right-trim
+              ". "
+              (str:trim
+               (map 'string
+                    (lambda (char)
+                      (cond ((or (< (char-code char) 32)
+                                 (= (char-code char) 127))
+                             #\Space)
+                            ((find char "/\\:*?\"<>|")
+                             #\Space)
+                            (t char)))
+                    (subseq name 0 (min (length name) 120))))))
+           (base (subseq clean
+                         0
+                         (or (position #\. clean) (length clean)))))
+      (when (member (string-upcase base)
+                    '("CON" "PRN" "AUX" "NUL"
+                      "COM1" "COM2" "COM3" "COM4" "COM5"
+                      "COM6" "COM7" "COM8" "COM9"
+                      "LPT1" "LPT2" "LPT3" "LPT4" "LPT5"
+                      "LPT6" "LPT7" "LPT8" "LPT9")
+                    :test #'string=)
+        (setf clean (str:concat "_" clean)))
+      (unless (uiop:emptyp clean)
+        (str:concat clean ".pdf")))))
+
+(sera:-> maybe-fix-pdfjs-filename (string quri:uri &optional t)
          (values string &optional))
-(defun maybe-fix-pdfjs-filename (suggested-file-name uri)
-  (let* ((path (and (quri:uri-p uri) (quri:uri-path uri)))
-         (type (and (stringp path) (ignore-errors (pathname-type path)))))
-    (if (and (string= suggested-file-name "document.pdf")
-             (string-equal type "pdf"))
-        (or (ignore-errors
-             (uiop:native-namestring
-              (make-pathname :name (pathname-name path)
-                             :type "pdf")))
+(defun maybe-fix-pdfjs-filename (suggested-file-name url
+                                &optional fallback-name)
+  "Return a better file name than SUGGESTED-FILE-NAME for URL.
+PDF.js always suggests \"document.pdf\"; recover the name from the URL,
+else from FALLBACK-NAME (such as the page title)."
+  (let* ((url-path (and (quri:uri-p url) (quri:uri-path url)))
+         ;; URL paths arrive percent-encoded; decode the file name.
+         (decoded-url-path (and (stringp url-path)
+                                (quri:url-decode url-path :lenient t)))
+         (type (and (stringp decoded-url-path)
+                    (ignore-errors (pathname-type decoded-url-path)))))
+    (if (string= suggested-file-name "document.pdf")
+        (or (and (string-equal type "pdf")
+                 (ignore-errors
+                  (uiop:native-namestring
+                   (make-pathname :name (pathname-name decoded-url-path)
+                                  :type "pdf"))))
+            (safe-pdf-name fallback-name)
             suggested-file-name)
         suggested-file-name)))
 
@@ -2383,7 +2461,10 @@ WebKit's filter language accepts a restricted regular expression."
         (setf (nyxt/mode/download:completion-percentage download)
               (* 100 (webkit:webkit-download-estimated-progress webkit-download))))
       (connect-signal download "decide-destination" nil (webkit-download suggested-file-name)
-        (when-let* ((suggested-file-name (maybe-fix-pdfjs-filename suggested-file-name original-url))
+        (when-let* ((suggested-file-name
+                      (maybe-fix-pdfjs-filename
+                       suggested-file-name original-url
+                       (and download-buffer (title download-buffer))))
                     (download-dir (or (ignore-errors (download-directory download-buffer))
                                       (make-instance 'download-directory)))
                     (download-directory (files:expand download-dir))

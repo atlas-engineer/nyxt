@@ -44,9 +44,23 @@
                               (document-model buffer))))
                (parse-integer (plump:attribute (alex:last-elt matches)
                                                "nyxt-search-mark"))))
+           (wait-for-test-page (buffer)
+             ;; A fixed sleep is too short on slow (software-rendered)
+             ;; renderers: the body was still empty when captured.
+             (loop repeat 240
+                   for dom = (ignore-errors (document-model buffer))
+                   until (and dom
+                              (<= 10 (length (clss:select "p" dom))))
+                   do (sleep 0.5)))
            (assert-match-count (buffer pattern expected-count)
-             (ffi-buffer-reload buffer)
-             (sleep 0.5)
+             ;; Wait for the reload to actually finish: polling the old
+             ;; DOM is not enough since it is already populated.
+             (let ((channel (nyxt::make-channel 1)))
+               (hooks:once-on (nyxt:buffer-loaded-hook buffer) buffer
+                 (lparallel.queue:push-queue t channel))
+               (ffi-buffer-reload buffer)
+               (assert-true (lparallel.queue:try-pop-queue
+                             channel :timeout 60)))
              (nyxt/mode/search-buffer:search-document
               pattern
               :buffer buffer
@@ -54,13 +68,18 @@
               :mark-p t)
              (sleep 0.5)
              (assert= expected-count (count-matches buffer)))
+           (normalize-identifiers (string)
+             ;; `nyxt-identifier's are renumbered on each document load,
+             ;; so they are not stable across reloads and must not be
+             ;; part of the DOM immutability comparison.
+             (ppcre:regex-replace-all " nyxt-identifier=\"[0-9]+\"" string ""))
            (assert-dom-immutability (buffer expected-dom-body)
              (nyxt/mode/search-buffer:remove-search-marks buffer)
              (sleep 0.5)
-             (assert-string= expected-dom-body (body buffer))))
+             (assert-string= (normalize-identifiers expected-dom-body)
+                             (normalize-identifiers (body buffer)))))
     (let ((buffer (buffer-load-internal-page-focus 'test-search-buffer)))
-      ;; Allow enough time to load the internal page.
-      (sleep 1)
+      (wait-for-test-page buffer)
       (let ((initial-dom-body (body buffer)))
         (assert-match-count buffer "h" 12)
         (assert-dom-immutability buffer initial-dom-body)
