@@ -165,20 +165,32 @@ Updates that arrive while one is in flight collapse into a single follow-up."
   "Return PAGE's scroll metrics. Scroll to X and Y first when SCROLL-P is set."
   (unless (eq (nyxt::status page) :finished)
     (return-from minimap-read-metrics nil))
-  (let ((value (ffi-buffer-evaluate-javascript
-                page
-                (ps:ps
-                  ((lambda ()
-                     (when (ps:lisp scroll-p)
-                       (ps:chain window (scroll-to (ps:lisp x) (ps:lisp y))))
-                     (let ((element (or (ps:@ document scrolling-element)
-                                        (ps:@ document document-element))))
-                       (list (or (ps:@ window scroll-y) 0)
-                             (or (and element (ps:@ element scroll-height)) 1)
-                             (or (ps:@ window inner-height) 1)
-                             (or (ps:@ window scroll-x) 0)
-                             (or (and element (ps:@ element scroll-width)) 1)
-                             (or (ps:@ window inner-width) 1)))))))))
+  (let* ((window (window page))
+         (bottom (if window
+                     (nth-value 2 (window-safe-area-insets window))
+                     0))
+         (value (ffi-buffer-evaluate-javascript
+                 page
+                 (ps:ps
+                   ((lambda ()
+                      (when (ps:lisp scroll-p)
+                        (ps:chain window (scroll-to (ps:lisp x) (ps:lisp y))))
+                      (let* ((element (or (ps:@ document scrolling-element)
+                                          (ps:@ document document-element)))
+                             (height (or (and element (ps:@ element scroll-height)) 1)))
+                        (when (and element
+                                   (or (eql element (ps:@ document document-element))
+                                       (eql element (ps:@ document body)))
+                                   (> (ps:lisp bottom) 0))
+                          (setf height (ps:chain |Math|
+                                                 (max (or (ps:@ element client-height) 1)
+                                                      (- height (ps:lisp bottom))))))
+                        (list (or (ps:@ window scroll-y) 0)
+                              height
+                              (or (ps:@ window inner-height) 1)
+                              (or (ps:@ window scroll-x) 0)
+                              (or (and element (ps:@ element scroll-width)) 1)
+                              (or (ps:@ window inner-width) 1)))))))))
     (when (and (consp value)
                (= (length value) 6)
                (every #'numberp value))
