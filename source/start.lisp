@@ -142,6 +142,7 @@ The remote instance must be listening on a socket which you can specify with
       (setf *browser* nil
             *options* nil)
       (uninstall *renderer*)
+      (restore-independent-context)
       ;; Destroy all kernel threads.
       (lparallel.kernel:end-kernel))))
 
@@ -408,6 +409,57 @@ EXPR is expected to be as per the expression sent in `listen-or-query-socket'."
                                                 (files:expand *socket-file*)))
      (iolib:socket-connected-p s))))
 
+(defvar *independent-context* nil
+  "Previous `XDG_DATA_HOME' while an independent REPL start is running.
+NIL when this image is using the default data directory.")
+
+(defvar *independent-cache-path* nil
+  "CEF cache directory for an independent REPL start, or NIL.")
+
+(defun independent-context-root ()
+  "Directory that holds one REPL instance's private socket, history, and cache."
+  (uiop:ensure-directory-pathname
+   (format nil "/tmp/nyxt-repl-~d/"
+           #+sbcl (sb-unix:unix-getpid)
+           #-sbcl 0)))
+
+(defun prepare-independent-context (options)
+  "Give OPTIONS a private socket, history directory, and CEF cache.
+The running Nyxt keeps the default socket, history, and `~/.cache/cl-cef'."
+  (let* ((root (independent-context-root))
+         (data-home (uiop:ensure-directory-pathname
+                     (merge-pathnames "data/" root)))
+         (cache (uiop:ensure-directory-pathname
+                 (merge-pathnames "cache/cl-cef/" root)))
+         (socket (or (getf options :socket)
+                     (uiop:native-namestring
+                      (merge-pathnames "nyxt.socket" root)))))
+    (ensure-directories-exist data-home)
+    (ensure-directories-exist cache)
+    (setf *independent-context* (uiop:getenv "XDG_DATA_HOME")
+          *independent-cache-path* (uiop:native-namestring cache))
+    (setf (uiop:getenv "XDG_DATA_HOME") (uiop:native-namestring data-home))
+    (format t "Starting Nyxt in an independent context.~%Socket: ~a~%Cache: ~a~%Data: ~a~%"
+            socket *independent-cache-path* data-home)
+    (append (list :socket socket) options)))
+
+(defun restore-independent-context ()
+  "Put back `XDG_DATA_HOME' saved by `prepare-independent-context'."
+  (when *independent-cache-path*
+    (setf (uiop:getenv "XDG_DATA_HOME") (or *independent-context* "")
+          *independent-context* nil
+          *independent-cache-path* nil)))
+
+(defun apply-independent-cache-path (browser)
+  "Point BROWSER at `*independent-cache-path*' when that path is set."
+  (when *independent-cache-path*
+    (let* ((package (find-package :cef))
+           (accessor (and package (find-symbol "CACHE-PATH" package))))
+      (when (and accessor (fboundp accessor) (fboundp `(setf ,accessor)))
+        (funcall (fdefinition `(setf ,accessor))
+                 *independent-cache-path*
+                 browser)))))
+
 (-> listen-or-query-socket ((or null (cons quri:uri *))) *)
 (defun listen-or-query-socket (urls)
   "If another Nyxt is listening on the socket, tell it to open URLS.
@@ -445,7 +497,7 @@ Otherwise bind socket and return the listening thread."
     (mapcar (compose #'intern #'symbol-name #'opts::name) opts::*options*)))
 
 (export-always 'start)
-(defun start #.(append '(&rest options &key urls) %start-args)
+(defun start #.(append '(&rest options &key urls independent) %start-args)
   #.(format nil "Parse command line or REPL options then start the browser.
 Load URLS if any (a list of strings).
 
@@ -454,8 +506,11 @@ This function focuses on OPTIONS parsing.  For the actual startup procedure, see
 
 The OPTIONS are the same as the command line options.
 
+When INDEPENDENT is true, start a separate instance with its own socket,
+CEF cache, and history directory.
+
 ~a" (with-output-to-string (s) (opts:describe :stream s)))
-  (declare #.(cons 'ignorable %start-args))
+  (declare #.(cons 'ignorable (append '(independent) %start-args)))
   #+(and darwin sbcl)
   (ensure-darwin-high-fd-poll)
   (ensure-ssl-cert-file)
@@ -491,7 +546,13 @@ The OPTIONS are the same as the command line options.
        (start-load-or-eval))
       (t
        (with-protect ("Error: ~a" :condition)
-         (start-browser urls))))
+         (when independent
+           (setf options (prepare-independent-context options)
+                 *options* options))
+         (unwind-protect
+              (start-browser urls)
+           (unless *browser*
+             (restore-independent-context))))))
     (unless *run-from-repl-p* (uiop:quit 0 #+bsd nil))))
 
 (defun load-or-eval (&key remote)
@@ -573,6 +634,7 @@ Finally, run the browser, load URL-STRINGS if any, then run
                        (unless
                            (nfiles:nil-pathname-p (files:expand *socket-file*))
                          (listen-or-query-socket urls))))
+                (apply-independent-cache-path *browser*)
                 (when (or (getf *options* :mcp) (getf *options* :mcp-port))
                   (start-mcp-server (or (getf *options* :mcp-port) 0)))
                 ;; This must be done in a separate thread because the calling
