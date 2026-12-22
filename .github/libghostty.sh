@@ -47,7 +47,9 @@ if [ -f "$prefix/lib/$soname" ] && [ ! -L "$prefix/lib/$soname" ]; then
     exit 0
 fi
 
-work=$root/build/libghostty-src
+# Build outside the Nyxt checkout. Zig reads git tags from the build
+# directory, and a Nyxt version tag makes that check panic.
+work=${LIBGHOSTTY_WORK:-${TMPDIR:-/tmp}/nyxt-libghostty-src}
 mkdir -p "$work" "$prefix"
 
 sha256_file() {
