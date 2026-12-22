@@ -167,19 +167,8 @@ scrollback. C-Space toggles the mark, M-w copies, C-g cancels."
 ;;; Emulator
 
 (defun ensure-library ()
-  "Load only Nyxt's bundled libghostty-vt, built by .github/libghostty.sh."
-  (let* ((appdir (uiop:getenvp "APPDIR"))
-         (directory
-           (cond
-             (appdir (merge-pathnames "usr/lib/" (uiop:ensure-directory-pathname appdir)))
-             ((uiop:getenvp "FLATPAK_ID") #p"/app/lib/")
-             #+(and darwin sbcl)
-             ((search "/Contents/MacOS/" (namestring sb-ext:*runtime-pathname*))
-              (uiop:pathname-directory-pathname sb-ext:*runtime-pathname*))
-             (t (asdf:system-relative-pathname :nyxt "build/libghostty/lib/"))))
-         (library (merge-pathnames #+darwin "libghostty-vt.1.dylib"
-                                   #-darwin "libghostty-vt.so.1" directory)))
-    (cl-libghostty:load-library (uiop:native-namestring (truename library)))))
+  "Load libghostty-vt through cl-libghostty."
+  (cl-libghostty:load-library))
 
 (defun css-color-rgb (color)
   "Return the RGB components of black, white, #rgb or #rrggbb."
