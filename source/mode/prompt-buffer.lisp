@@ -242,6 +242,7 @@ If N is negative, go to next pages instead."
 
 (define-command-prompt run-action-on-return (prompt-buffer)
   "Have the PROMPT-BUFFER return the marks, then quit."
+  (nyxt::wait-on-prompt-selection prompt-buffer)
   (prompter:run-action-on-return prompt-buffer))
 
 (defun make-attribute-suggestion (attribute &optional source input)

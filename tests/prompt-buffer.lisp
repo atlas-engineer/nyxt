@@ -243,6 +243,41 @@
                                       nil completions "https://nyxt.atlas.engineer")))
       (prompter:destroy prompt))))
 
+(define-test selection-is-ready-before-later-sources ()
+  "The selection does not wait for sources that cannot change it."
+  (flet ((source (name suggestions delay)
+           (make-instance 'prompter:source
+                          :name name
+                          :constructor suggestions
+                          :filter nil
+                          :filter-postprocessor
+                          (lambda (suggestions source input)
+                            (declare (ignore source input))
+                            (sleep delay)
+                            suggestions)))
+         (ready-p (prompt)
+           (bordeaux-threads:with-timeout (5) (prompter:next-ready-p prompt))
+           (nyxt::note-selection-ready prompt "")
+           (nyxt::selection-ready-p prompt)))
+    (let* ((*browser* (make-instance 'browser))
+           (early (make-instance 'prompt-buffer
+                                 :prompt "Pick"
+                                 :sources (list (source "First" '("one") 0)
+                                                (source "Second" '("two") 1))))
+           (late (make-instance 'prompt-buffer
+                                :prompt "Pick"
+                                :sources (list (source "First" '("one") 1)
+                                               (source "Second" '("two") 0)))))
+      (unwind-protect
+           (progn
+             (assert-true (ready-p early))
+             (assert-false (ready-p late))
+             (assert-true (ready-p late))
+             (nyxt::note-selection-ready late "other text")
+             (assert-true (nyxt::selection-ready-p late)))
+        (prompter:destroy early)
+        (prompter:destroy late)))))
+
 (define-test prompt-row-selection-targets-exact-source-instance ()
   (let* ((*browser* (make-instance 'browser))
          (first-source (make-instance 'prompter:source

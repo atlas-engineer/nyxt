@@ -196,6 +196,26 @@ Mutating the cdr keeps the error visible to every thread that shares the cons.")
    (nyxt:ps-eval :buffer prompt
      (not (null (nyxt/ps:qs document "#input"))))))
 
+(defun insert-prompt-text (text prompt &key event)
+  "Put TEXT in PROMPT's input field with no key press, as an input method does.
+EVENT is what the page is told: `:input', `:composing' for an input event
+during composition, `:composed' for the end of it, or nil for nothing."
+  (wait-until (lambda () (prompt-input-ready-p prompt))
+              :timeout 5
+              :description "the prompt input")
+  (nyxt:ps-eval :buffer prompt
+    (ps:let ((input (nyxt/ps:qs document "#input"))
+             (event (ps:lisp (and event (string-downcase event)))))
+      (setf (ps:@ input value) (ps:lisp text))
+      (when event
+        (ps:chain input
+                  (dispatch-event
+                   (if (= event "composed")
+                       (ps:new (*composition-event "compositionend"))
+                       (ps:new (*input-event
+                                "input"
+                                (ps:create is-composing (= event "composing")))))))))))
+
 (defun return-prompt (prompt)
   (let ((box *prompt-error-box*))
     (bt:make-thread

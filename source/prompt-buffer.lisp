@@ -61,6 +61,13 @@ Only one caller waits on `prompter:next-ready-p'.")
       :export nil
       :initarg nil
       :documentation "Whether a thread is waiting on `prompter:next-ready-p'.")
+     (selection-ready-p
+      nil
+      :type boolean
+      :export nil
+      :initarg nil
+      :documentation "Whether the first suggestion for the current input is known.
+Sources after the one it comes from may still be updating.")
      (input-finished-p
       nil
       :type boolean
@@ -1113,7 +1120,19 @@ A source view already built is kept when what it shows has not changed."
         (setf (ps:chain document (get-elements-by-tag-name "html") 0 |innerHTML|)
               (ps:lisp (prompt-document prompt-buffer)))
         (setf (ps:@ document document-element style background-color)
-              "transparent"))
+              "transparent")
+        ;; Text committed by an input method arrives with no key press. Text
+        ;; still being composed is left alone until it is committed.
+        (ps:let ((input (nyxt/ps:qs document "#input"))
+                 (update (lambda (event)
+                           (unless (ps:@ event is-composing)
+                             (nyxt/ps:lisp-eval
+                              (:id "prompt-input"
+                               :title "prompt-input"
+                               :buffer prompt-buffer)
+                              (update-prompt-input prompt-buffer))))))
+          (ps:chain input (add-event-listener "input" update))
+          (ps:chain input (add-event-listener "compositionend" update))))
       (apply-prompt-container window))))
 
 (defun prompt-render-focus (prompt-buffer)
@@ -1205,6 +1224,29 @@ waits forever, so the waiter never reaches `hide-prompt-buffer'."
     (unless (input-finished-p prompt-buffer)
       (call-next-method))))
 
+(-> set-prompter-input (prompt-buffer string) t)
+(defun set-prompter-input (prompt-buffer input)
+  "Set PROMPT-BUFFER's stored input to INPUT, which restarts its sources.
+Call it with `input-update-lock' held."
+  (unless (prompt-text= (prompter:input prompt-buffer) input)
+    (setf (selection-ready-p prompt-buffer) nil
+          (prompter:input prompt-buffer) input)))
+
+(-> note-selection-ready (prompt-buffer string) t)
+(defun note-selection-ready (prompt-buffer input)
+  "Set `selection-ready-p' when no pending source can change the selection.
+That is when all sources up to the first one with suggestions are done. A
+composite source only repeats the others. INPUT is the text they were given."
+  (bt:with-lock-held ((input-update-lock prompt-buffer))
+    (when (prompt-text= (prompter:input prompt-buffer) input)
+      (let ((ready-sources (prompter::ready-sources
+                            (prompter::sync-queue prompt-buffer))))
+        (setf (selection-ready-p prompt-buffer)
+              (loop for source in (remove-if (rcurry #'typep 'prompter:composite-source)
+                                             (prompter:sources prompt-buffer))
+                    always (find source ready-sources)
+                    until (prompter:suggestions source)))))))
+
 (-> watch-prompt-input (prompt-buffer) boolean)
 (defun watch-prompt-input (prompt-buffer)
   "Redraw PROMPT-BUFFER until its sources are ready or the prompt is done.
@@ -1215,6 +1257,8 @@ A new input restarts the wait. `prompter:destroy' ends it."
     (let ((waiting-on (prompter:input prompt-buffer)))
       (prompt-render-loading prompt-buffer)
       (let ((next-source (prompter:next-ready-p prompt-buffer)))
+        (when next-source
+          (note-selection-ready prompt-buffer waiting-on))
         (cond
           ((eq t next-source)
            (let ((text (prompt-field-text prompt-buffer)))
@@ -1225,7 +1269,7 @@ A new input restarts the wait. `prompter:destroy' ends it."
                  ((not (prompt-text= (prompter:input prompt-buffer) waiting-on))
                   nil)
                  ((not (prompt-text= text (prompter:input prompt-buffer)))
-                  (setf (prompter:input prompt-buffer) text))
+                  (set-prompter-input prompt-buffer text))
                  (t
                   (return t))))))
           ((null next-source)
@@ -1246,7 +1290,7 @@ leave the prompt blocked on `prompter:next-ready-p'."
         (watcher nil))
     (bt:with-lock-held ((input-update-lock prompt-buffer))
       (unless (prompt-input-stop-p prompt-buffer)
-        (setf (prompter:input prompt-buffer) input)
+        (set-prompter-input prompt-buffer input)
         (unless (input-watcher-p prompt-buffer)
           (setf (input-watcher-p prompt-buffer) t
                 watcher t))))
@@ -1255,6 +1299,25 @@ leave the prompt blocked on `prompter:next-ready-p'."
            (watch-prompt-input prompt-buffer)
         (bt:with-lock-held ((input-update-lock prompt-buffer))
           (setf (input-watcher-p prompt-buffer) nil))))))
+
+(-> wait-on-prompt-selection (prompt-buffer &key (:timeout real)) t)
+(defun wait-on-prompt-selection (prompt-buffer &key (timeout 3))
+  "Block until PROMPT-BUFFER's selection answers the text in its field.
+Give up after TIMEOUT seconds."
+  (let ((text (prompt-field-text prompt-buffer))
+        (deadline (+ (get-internal-real-time)
+                     (* timeout internal-time-units-per-second))))
+    (flet ((done-p ()
+             (or (prompt-input-stop-p prompt-buffer)
+                 (bt:with-lock-held ((input-update-lock prompt-buffer))
+                   (and (prompt-text= text (prompter:input prompt-buffer))
+                        (selection-ready-p prompt-buffer)))
+                 (> (get-internal-real-time) deadline))))
+      (unless (done-p)
+        (run-thread "update-prompt-buffer"
+          (update-prompt-input prompt-buffer text))
+        (loop until (done-p)
+              do (sleep 0.01))))))
 
 (export-always 'set-prompt-buffer-input)
 (defun set-prompt-buffer-input (input prompt-buffer)
