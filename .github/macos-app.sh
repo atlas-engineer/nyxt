@@ -114,8 +114,10 @@ if [ -d /opt/local/lib/pkgconfig ]; then
     export DYLD_LIBRARY_PATH="/opt/local/lib${DYLD_LIBRARY_PATH:+:$DYLD_LIBRARY_PATH}"
 fi
 
-sh "$root/.github/libghostty.sh" "$root/build/libghostty"
 make NYXT_RENDERER=cef CEF_ROOT="$CEF_ROOT" nyxt
+ghostty_rel=$(awk -F', ' '$1 == "cl-libghostty" { print $3; exit }' ocicl.csv)
+ghostty_dir="$root/ocicl/$(dirname "$ghostty_rel")"
+sh "$ghostty_dir/libghostty.sh"
 
 cef_rel=$(awk -F', ' '$1 == "cl-cef" { print $3; exit }' ocicl.csv)
 cef_build="$root/ocicl/$(dirname "$cef_rel")/build"
@@ -295,12 +297,7 @@ retarget_framework "$stage/Contents/MacOS/libcl-cef.dylib" \
     "@loader_path/../Frameworks/Chromium Embedded Framework.framework/Chromium Embedded Framework"
 cp -f "$clipboard_dir/libcl-clipboard.dylib" "$stage/Contents/MacOS/libcl-clipboard.dylib"
 chmod 755 "$stage/Contents/MacOS/libcl-clipboard.dylib"
-ghostty_lib=$root/build/libghostty/lib/libghostty-vt.1.dylib
-if [ ! -f "$ghostty_lib" ] || [ -L "$ghostty_lib" ]; then
-    printf '%s\n' "libghostty-vt.1.dylib is missing from $ghostty_lib." >&2
-    exit 1
-fi
-cp -f "$ghostty_lib" "$stage/Contents/MacOS/libghostty-vt.1.dylib"
+cp -f "$ghostty_dir/libghostty-vt.1.dylib" "$stage/Contents/MacOS/libghostty-vt.1.dylib"
 chmod 755 "$stage/Contents/MacOS/libghostty-vt.1.dylib"
 install_name_tool -id "@executable_path/libghostty-vt.1.dylib" \
     "$stage/Contents/MacOS/libghostty-vt.1.dylib"

@@ -55,8 +55,10 @@ if [ -z "${CEF_ROOT:-}" ]; then
     CEF_ROOT="$work/$name"
 fi
 
-sh "$root/.github/libghostty.sh" "$root/build/libghostty"
 make NYXT_RENDERER=cef CEF_ROOT="$CEF_ROOT" nyxt
+ghostty_rel=$(awk -F', ' '$1 == "cl-libghostty" { print $3; exit }' ocicl.csv)
+ghostty_dir="$root/ocicl/$(dirname "$ghostty_rel")"
+sh "$ghostty_dir/libghostty.sh"
 
 stage="$work/stage"
 rm -rf "$stage"
@@ -73,12 +75,7 @@ if [ ! -f "$clipboard_dir/libcl-clipboard.so" ]; then
     exit 1
 fi
 install -m 755 "$clipboard_dir/libcl-clipboard.so" "$stage/lib/libcl-clipboard.so"
-ghostty_lib=$root/build/libghostty/lib/libghostty-vt.so.1
-if [ ! -f "$ghostty_lib" ] || [ -L "$ghostty_lib" ]; then
-    printf '%s\n' "libghostty-vt.so.1 is missing from $ghostty_lib" >&2
-    exit 1
-fi
-install -m 755 "$ghostty_lib" "$stage/lib/libghostty-vt.so.1"
+install -m 755 "$ghostty_dir/libghostty-vt.so.1" "$stage/lib/libghostty-vt.so.1"
 
 for cef_name in \
     libcl-cef.so \
