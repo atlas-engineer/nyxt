@@ -10,6 +10,7 @@
 #   Nyxt.app/Contents/Resources/nyxt.core
 #   Nyxt.app/Contents/MacOS/libcl-cef.dylib
 #   Nyxt.app/Contents/MacOS/libcl-clipboard.dylib
+#   Nyxt.app/Contents/MacOS/libghostty-vt.1.dylib
 #   Nyxt.app/Contents/Frameworks/                 Lisp shared libraries
 #   Nyxt.app/Contents/Frameworks/Chromium Embedded Framework.framework
 #   Nyxt.app/Contents/Frameworks/nyxt Helper.app
@@ -113,6 +114,7 @@ if [ -d /opt/local/lib/pkgconfig ]; then
     export DYLD_LIBRARY_PATH="/opt/local/lib${DYLD_LIBRARY_PATH:+:$DYLD_LIBRARY_PATH}"
 fi
 
+sh "$root/.github/libghostty.sh" "$root/build/libghostty"
 make NYXT_RENDERER=cef CEF_ROOT="$CEF_ROOT" nyxt
 
 cef_rel=$(awk -F', ' '$1 == "cl-cef" { print $3; exit }' ocicl.csv)
@@ -293,6 +295,15 @@ retarget_framework "$stage/Contents/MacOS/libcl-cef.dylib" \
     "@loader_path/../Frameworks/Chromium Embedded Framework.framework/Chromium Embedded Framework"
 cp -f "$clipboard_dir/libcl-clipboard.dylib" "$stage/Contents/MacOS/libcl-clipboard.dylib"
 chmod 755 "$stage/Contents/MacOS/libcl-clipboard.dylib"
+ghostty_lib=$root/build/libghostty/lib/libghostty-vt.1.dylib
+if [ ! -f "$ghostty_lib" ] || [ -L "$ghostty_lib" ]; then
+    printf '%s\n' "libghostty-vt.1.dylib is missing from $ghostty_lib." >&2
+    exit 1
+fi
+cp -f "$ghostty_lib" "$stage/Contents/MacOS/libghostty-vt.1.dylib"
+chmod 755 "$stage/Contents/MacOS/libghostty-vt.1.dylib"
+install_name_tool -id "@executable_path/libghostty-vt.1.dylib" \
+    "$stage/Contents/MacOS/libghostty-vt.1.dylib"
 cp -f "$root/nyxt" "$stage/Contents/MacOS/nyxt"
 chmod 755 "$stage/Contents/MacOS/nyxt"
 clang -O2 -o "$stage/Contents/MacOS/nyxt-login-exec" "$root/libraries/terminal/login-exec.c"
@@ -456,6 +467,7 @@ int main(int argc, char **argv) {
     char frameworks[4096];
     char libcef[4096];
     char libclip[4096];
+    char libghostty[4096];
     char *slash;
     char **args;
     uint32_t size;
@@ -474,9 +486,11 @@ int main(int argc, char **argv) {
     snprintf(frameworks, sizeof frameworks, "%s/../Frameworks", exe);
     snprintf(libcef, sizeof libcef, "%s/libcl-cef.dylib", exe);
     snprintf(libclip, sizeof libclip, "%s/libcl-clipboard.dylib", exe);
+    snprintf(libghostty, sizeof libghostty, "%s/libghostty-vt.1.dylib", exe);
     setenv("DYLD_FALLBACK_LIBRARY_PATH", frameworks, 1);
     setenv("CL_CEF_LIBRARY", libcef, 1);
     setenv("CL_CLIPBOARD_LIBRARY", libclip, 1);
+    setenv("LIBGHOSTTY_VT", libghostty, 1);
     args = calloc((size_t)argc + 5, sizeof *args);
     if (args == NULL)
         return 1;

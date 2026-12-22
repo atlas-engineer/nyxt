@@ -11,6 +11,7 @@
 #   AppDir/nyxt.png
 #   AppDir/usr/bin/nyxt
 #   AppDir/usr/bin/libcl-clipboard.so
+#   AppDir/usr/lib/libghostty-vt.so.1
 #   AppDir/usr/lib/                 Lisp shared libraries
 #   AppDir/usr/lib/cef/             libcl-cef, the helper, and CEF resources
 #
@@ -43,6 +44,7 @@ if [ -z "${CEF_ROOT:-}" ]; then
     CEF_ROOT="$root/build/appimage/$name"
 fi
 
+sh "$root/.github/libghostty.sh" "$root/build/libghostty"
 make NYXT_RENDERER=cef CEF_ROOT="$CEF_ROOT" nyxt
 
 stage="$root/build/appimage/AppDir"
@@ -60,6 +62,12 @@ if [ ! -f "$clipboard_dir/libcl-clipboard.so" ]; then
     exit 1
 fi
 install -m 755 "$clipboard_dir/libcl-clipboard.so" "$stage/usr/bin/libcl-clipboard.so"
+ghostty_lib=$root/build/libghostty/lib/libghostty-vt.so.1
+if [ ! -f "$ghostty_lib" ] || [ -L "$ghostty_lib" ]; then
+    printf '%s\n' "libghostty-vt.so.1 is missing from $ghostty_lib" >&2
+    exit 1
+fi
+install -m 755 "$ghostty_lib" "$stage/usr/lib/libghostty-vt.so.1"
 
 for name in \
     libcl-cef.so \
@@ -203,6 +211,7 @@ fi
 export LD_LIBRARY_PATH="$APPDIR/usr/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 export CL_CEF_LIBRARY="$APPDIR/usr/lib/cef/libcl-cef.so"
 export CL_CLIPBOARD_LIBRARY="$APPDIR/usr/bin/libcl-clipboard.so"
+export LIBGHOSTTY_VT="$APPDIR/usr/lib/libghostty-vt.so.1"
 if [ -z "${SSL_CERT_FILE:-}" ]; then
     for bundle in \
         /etc/ssl/certs/ca-certificates.crt \

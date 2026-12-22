@@ -27,6 +27,7 @@ finish-args:
   - --filesystem=xdg-run/pipewire-0
   - --env=CL_CEF_LIBRARY=/app/lib/cef/libcl-cef.so
   - --env=CL_CLIPBOARD_LIBRARY=/app/lib/libcl-clipboard.so
+  - --env=LIBGHOSTTY_VT=/app/lib/libghostty-vt.so.1
 modules:
   - name: nyxt
     buildsystem: simple
@@ -45,9 +46,9 @@ modules:
       - install -Dm644 nyxt_128x128.png /app/share/icons/hicolor/128x128/apps/engineer.atlas.Nyxt.png
       - install -Dm644 nyxt_256x256.png /app/share/icons/hicolor/256x256/apps/engineer.atlas.Nyxt.png
       - install -Dm644 nyxt_512x512.png /app/share/icons/hicolor/512x512/apps/engineer.atlas.Nyxt.png
-      - chmod 755 /app/bin/nyxt /app/lib/cef/cl-cef-helper /app/lib/cef/chrome-sandbox /app/lib/cef/libcl-cef.so /app/lib/cef/libcef.so /app/lib/libcl-clipboard.so
+      - chmod 755 /app/bin/nyxt /app/lib/cef/cl-cef-helper /app/lib/cef/chrome-sandbox /app/lib/cef/libcl-cef.so /app/lib/cef/libcef.so /app/lib/libcl-clipboard.so /app/lib/libghostty-vt.so.1
       - |
-        if ldd /app/bin/nyxt /app/lib/cef/libcef.so /app/lib/cef/libcl-cef.so /app/lib/cef/cl-cef-helper /app/lib/libcl-clipboard.so /app/lib/libfixposix.so /app/lib/libenchant-2.so | grep -E 'not found|undefined symbol'; then
+        if ldd /app/bin/nyxt /app/lib/cef/libcef.so /app/lib/cef/libcl-cef.so /app/lib/cef/cl-cef-helper /app/lib/libcl-clipboard.so /app/lib/libghostty-vt.so.1 /app/lib/libfixposix.so /app/lib/libenchant-2.so | grep -E 'not found|undefined symbol'; then
           exit 1
         fi
     sources:
