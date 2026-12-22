@@ -2320,5 +2320,3 @@ POSITION gives the arguments to `move-copy-cursor' in terms of MODE, ROW and COL
                     "Keys go to the terminal."
                     "Keys go to Nyxt.")))
         (echo "This buffer has no terminal."))))
-
-(-> write-ticks-seconds (terminal-mode) (values double-float &optional))
