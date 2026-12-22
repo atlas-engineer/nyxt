@@ -21,6 +21,46 @@
     (assert-equality #'same-url-p (home-url) (current-url))
     (assert-true (search "Gazette" (nyxt:title (current-page))))))
 
+(define-test suggestions-follow-text-from-an-input-method ()
+  (with-page ((article-url) "The article body" :page-title "Article")
+    (drive-prompts
+     (lambda () (nyxt:set-url (current-page)))
+     (list (lambda (prompt)
+             (insert-prompt-text (home-url) prompt :event :input)
+             (wait-until (lambda () (string= (home-url) (prompter:input prompt)))
+                         :timeout 5
+                         :description "the prompt to see the inserted text")
+             (wait-for-text "integration-home" :buffer prompt :timeout 10)
+             (return-prompt prompt))))
+    (wait-for-text "The lighthouse keeper")
+    (assert-equality #'same-url-p (home-url) (current-url))))
+
+(define-test suggestions-wait-for-the-end-of-composition ()
+  (with-page ((article-url) "The article body" :page-title "Article")
+    (drive-prompts
+     (lambda () (nyxt:set-url (current-page)))
+     (list (lambda (prompt)
+             (insert-prompt-text "half-typed" prompt :event :composing)
+             (sleep 0.5)
+             (assert-false (search "half-typed" (prompter:input prompt)))
+             (insert-prompt-text (home-url) prompt :event :composed)
+             (wait-until (lambda () (string= (home-url) (prompter:input prompt)))
+                         :timeout 5
+                         :description "the prompt to see the composed text")
+             (return-prompt prompt))))
+    (wait-for-text "The lighthouse keeper")
+    (assert-equality #'same-url-p (home-url) (current-url))))
+
+(define-test return-waits-for-the-text-in-the-prompt ()
+  (with-page ((article-url) "The article body" :page-title "Article")
+    (drive-prompts
+     (lambda () (nyxt:set-url (current-page)))
+     (list (lambda (prompt)
+             (insert-prompt-text (home-url) prompt)
+             (return-prompt prompt))))
+    (wait-for-text "The lighthouse keeper")
+    (assert-equality #'same-url-p (home-url) (current-url))))
+
 (define-test status-bar-shows-the-open-pages ()
   (with-page ((home-url) "The lighthouse keeper" :page-title "Gazette")
     (let ((status (nyxt:status-buffer (nyxt:current-window))))
