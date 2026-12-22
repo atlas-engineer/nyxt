@@ -52,6 +52,17 @@ Supported platforms:
 - macOS
 - Windows (in development)
 
+** Nix
+
+Run without installing: =nix run github:atlas-engineer/nyxt=
+
+On NixOS, add it as a flake input and list the package in =environment.systemPackages=:
+
+#+begin_src nix
+inputs.nyxt.url = "github:atlas-engineer/nyxt";
+environment.systemPackages = [ inputs.nyxt.packages.x86_64-linux.default ];
+#+end_src
+
 * Contributing
 
 Please refer to the [[file:developer-manual.org][developer's documentation]].
