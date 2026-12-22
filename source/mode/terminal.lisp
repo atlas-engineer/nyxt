@@ -58,6 +58,7 @@ layout(location = 2) in vec3 fg;
 layout(location = 3) in vec3 bg;
 layout(location = 4) in float style;
 uniform vec2 grid;
+uniform ivec2 selection;
 uniform vec2 atlasGrid;
 uniform vec2 atlasInset;
 out vec2 vUv;
@@ -81,7 +82,7 @@ void main() {
   vUv = (origin + local) / atlasGrid;
   vCorner = corner;
   vFg = fg;
-  vBg = bg;
+  vBg = id >= selection.x && id <= selection.y ? vec3(0.2, 0.6, 1.0) : bg;
   vStyle = style;
 }
 ")
@@ -249,16 +250,6 @@ A blank TEXT names the terminal itself."
         (aref octets (+ index 2)) (or (third color) 0))
   (+ index 4))
 
-(defun cell-selected-p (mode x y)
-  "Return whether cell X, Y is inside MODE's mouse selection."
-  (let ((origin (selection-start mode))
-        (end (selection-end mode)))
-    (when (and origin end)
-      (let* ((start-index (+ (* (cdr origin) 100000) (car origin)))
-             (end-index (+ (* (cdr end) 100000) (car end)))
-             (index (+ (* y 100000) x)))
-        (<= (min start-index end-index) index (max start-index end-index))))))
-
 (defun theme-color-rgb (reader fallback)
   "Return the red, green, and blue of the theme color READER, or FALLBACK."
   (let ((theme (and *browser* (theme *browser*))))
@@ -278,7 +269,7 @@ A blank TEXT names the terminal itself."
 (defun cell-wide (cells)
   "Return the width class of the current cell.
 0 is narrow, 1 is wide, 2 is the spacer after a wide character, and 3 is the
-spacer at the start of a wrapped line. A spacer is not drawn."
+spacer at the end of a wrapped line. A spacer is not drawn."
   (cffi:with-foreign-objects ((raw :uint64) (wide :int))
     (if (and (zerop (cffi:foreign-funcall "ghostty_render_state_row_cells_get"
                                           :pointer cells :int 1 :pointer raw :int))
@@ -288,8 +279,58 @@ spacer at the start of a wrapped line. A spacer is not drawn."
         (cffi:mem-ref wide :int)
         0)))
 
+(defun row-wrapped-p (iterator)
+  "Return whether the current row continues onto the next one."
+  (cffi:with-foreign-objects ((row :uint64) (wrapped :bool))
+    (and (zerop (cffi:foreign-funcall "ghostty_render_state_row_get"
+                                     :pointer iterator :int 2 :pointer row :int))
+         (zerop (cffi:foreign-funcall "ghostty_row_get"
+                                     :uint64 (cffi:mem-ref row :uint64)
+                                     :int 1 :pointer wrapped :int))
+         (cffi:mem-ref wrapped :bool))))
+
+(defun selected-row-text (cells left right)
+  "Read whole graphemes between LEFT and RIGHT, counting wide characters once."
+  (cl-libghostty:cell-select cells left)
+  (when (and (plusp left) (= 2 (cell-wide cells)))
+    (decf left))
+  (with-output-to-string (out)
+    (loop for x from left to right
+          do (cl-libghostty:cell-select cells x)
+          when (< (cell-wide cells) 2)
+            do (let ((text (cl-libghostty:cell-text cells)))
+                 (if (or (zerop (length text))
+                         (logtest cl-libghostty:+style-invisible+ (cell-flags cells)))
+                     (write-char #\Space out)
+                     (write-string text out))))))
+
+(defun selection-text (mode from to)
+  "Read inclusive cell indices FROM through TO from the last rendered viewport.
+The caller holds MODE's lock."
+  (let* ((state (render-state mode))
+         (columns (cl-libghostty:render-columns state))
+         (iterator (row-iterator mode))
+         (cells (row-cells mode)))
+    (when (and from to (<= 0 from to) (< to (* columns (cl-libghostty:render-rows state))))
+      (cl-libghostty:row-iterator-load state iterator)
+      (with-output-to-string (out)
+        (loop with first-row = (floor from columns)
+              with last-row = (floor to columns)
+              while (cl-libghostty:row-next iterator)
+              for y = (cl-libghostty:row-viewport-y iterator)
+              while (<= y last-row)
+              when (>= y first-row)
+                do (cl-libghostty:row-cells-load iterator cells)
+                   (let* ((left (if (= y first-row) (mod from columns) 0))
+                          (right (if (= y last-row) (mod to columns) (1- columns)))
+                          (line (selected-row-text cells left right))
+                          (wrapped (and (< y last-row) (row-wrapped-p iterator))))
+                     (write-string (if wrapped line (string-right-trim " " line)) out)
+                     (when (and (< y last-row) (not wrapped))
+                       (terpri out))))))))
+
 (defun write-cell (octets offset cells foreground background cursor-color
-                   cursor-p selected-p wide previous)
+                   cursor-p wide previous)
   "Pack the current cell of CELLS at OFFSET.
 Inverse swaps the resolved colors, which is how `top' draws its header bar.
 A cursor cell uses CURSOR-COLOR behind the glyph and BACKGROUND for the glyph,
@@ -301,14 +342,11 @@ PREVIOUS so the page can draw the right half of that glyph."
         (flags (cell-flags cells))
         (text (cl-libghostty:cell-text cells)))
     (cond ((= wide 2)
-           (setf text (or previous "")
-                 flags (logior flags 8)))
+           (setf text (or previous "")))
           ((= wide 3)
            (setf text "")))
     (when (plusp (logand flags cl-libghostty:+style-inverse+))
       (rotatef fore back))
-    (when selected-p
-      (setf back '(51 153 255)))
     (when cursor-p
       (setf fore background
             back cursor-color))
@@ -317,7 +355,8 @@ PREVIOUS so the page can draw the right half of that glyph."
     (put-u32 octets offset (cell-codepoint text))
     (write-rgb octets (+ offset 4) fore)
     (setf (aref octets (+ offset 7))
-          (logior (if (plusp (logand flags cl-libghostty:+style-underline-mask+))
+          (logior (if (= wide 2) 8 0)
+                  (if (plusp (logand flags cl-libghostty:+style-underline-mask+))
                       1
                       0)
                   (if (plusp (logand flags cl-libghostty:+style-bold+))
@@ -358,7 +397,6 @@ The cursor cell itself is recolored by `write-cell'."
                             cursor-x cursor-y
                             (= x cursor-x)
                             (= y cursor-y))
-                       (cell-selected-p mode x y)
                        wide previous)
            (setf previous
                  (if (= wide 1)
@@ -499,10 +537,6 @@ sixtieth of a second share the next frame."
           (cl-libghostty:terminal-write (screen mode) octets)
           (incf (bytes-in mode) (length octets))
           (incf (write-ticks mode) (- (get-internal-real-time) started))
-          (when (selection-start mode)
-            (setf (selection-start mode) nil
-                  (selection-end mode) nil
-                  (selection-dirty-p mode) t))
           (request-frame mode))))))
 
 (defun accept-output (mode octets)
@@ -565,13 +599,17 @@ sixtieth of a second share the next frame."
                 (instance-buffer nil)
                 (instance-floats nil)
                 (grid-location nil)
+                (selection-location nil)
+                (anchor -1)
+                (extent -1)
+                (dragging ps:false)
+                (tracking 0)
+                (pressed 0)
                 (cols 0)
                 (rows 0)
-                (sent-cols 0)
-                (sent-rows 0)
+                (sent-size "")
                 (resize-observer nil)
                 (frames 0)
-                (screen-text "")
                 (screen-lines (array))
                 (css-cell-w 8)
                 (css-cell-h 18)
@@ -901,6 +939,7 @@ sixtieth of a second share the next frame."
                        quad-buffer (ps:chain gl (create-buffer))
                        atlas (build-atlas device-cell-w device-cell-h)
                        grid-location (ps:chain gl (get-uniform-location program "grid"))
+                       selection-location (ps:chain gl (get-uniform-location program "selection"))
                        gl-program program
                        atlas-grid-location (ps:chain gl (get-uniform-location program "atlasGrid"))
                        atlas-inset-location (ps:chain gl (get-uniform-location program "atlasInset")))
@@ -960,6 +999,8 @@ sixtieth of a second share the next frame."
                                         grid-w
                                         grid-h)))
                (ps:chain gl (uniform2f grid-location cols rows))
+               (ps:chain gl (uniform2i selection-location (min anchor extent)
+                                       (if (= anchor extent) -1 (max anchor extent))))
                (ps:chain gl (draw-arrays-instanced (ps:@ gl "TRIANGLES") 0 6 (* cols rows)))))
            (defun decode (b64)
              (if (ps:@ -uint8-array from-base64)
@@ -989,10 +1030,11 @@ sixtieth of a second share the next frame."
                      (/ (ps:chain view (get-uint8 (+ base 10))) 255)
                      (aref instance-floats (+ origin 7))
                      (logand flags 3))
-               (ps:chain -string (from-code-point cp))))
+               (if (> (logand flags 8) 0) "" (ps:chain -string (from-code-point cp)))))
            (defun join-screen ()
              (if (> (ps:@ screen-lines length) 0)
-                 (ps:+ (ps:chain screen-lines (join "\n")) "\n")
+                 (let ((newline (ps:lisp (string #\Newline))))
+                   (ps:+ (ps:chain screen-lines (join newline)) newline))
                  ""))
            (defun apply-rows (view byte-length n-cols n-rows)
              ;; A partial frame patches rows the page already has. A different
@@ -1027,7 +1069,6 @@ sixtieth of a second share the next frame."
                                                      (subarray (* y n-cols 8)
                                                                (* (+ y 1)
                                                                   n-cols 8))))))))
-                 (setf screen-text (join-screen))
                  (draw)
                  (incf frames))))
            (defun paint-frame (view byte-length)
@@ -1035,6 +1076,10 @@ sixtieth of a second share the next frame."
                (let* ((n-cols (ps:chain view (get-uint16 0 t)))
                       (n-rows (ps:chain view (get-uint16 2 t)))
                       (count (* n-cols n-rows)))
+                 (setf tracking (ps:chain view (get-uint16 12 t))
+                       (ps:@ canvas style cursor) (if (> tracking 0) "default" "text"))
+                 (unless dragging
+                   (setf anchor -1 extent -1))
                  (if (= (ps:chain view (get-uint8 9)) 1)
                      (apply-rows view byte-length n-cols n-rows)
                      (progn
@@ -1057,8 +1102,7 @@ sixtieth of a second share the next frame."
                                               (push (ps:chain chars (join ""))))
                                     (setf chars (array)))))
                        (setf cols n-cols
-                             rows n-rows
-                             screen-text (join-screen))
+                             rows n-rows)
                        (ps:chain gl (bind-buffer (ps:@ gl "ARRAY_BUFFER")
                                                  instance-buffer))
                        (ps:chain gl (buffer-sub-data
@@ -1164,20 +1208,19 @@ sixtieth of a second share the next frame."
                  (setf (ps:@ canvas width) next-width
                        (ps:@ canvas height) next-height)
                  (draw))
-               (when (or (/= next-cols sent-cols) (/= next-rows sent-rows))
-                 (setf sent-cols next-cols
-                       sent-rows next-rows)
-                 (send "resize"
-                       (ps:+ "buffer=" buffer-id
-                             "&columns=" next-cols
-                             "&rows=" next-rows)))))
+               (let ((size (ps:+ "&columns=" next-cols "&rows=" next-rows
+                                 "&width=" device-cell-w "&height=" device-cell-h)))
+                 (unless (string= size sent-size)
+                   (setf sent-size size)
+                   (send "resize" (ps:+ "buffer=" buffer-id size))))))
+           (defun modifiers (event)
+             (+ (if (ps:@ event shift-key) 1 0)
+                (if (ps:@ event ctrl-key) 2 0)
+                (if (ps:@ event alt-key) 4 0)
+                (if (ps:@ event meta-key) 8 0)))
            (defun on-key (event)
              (ps:chain event (prevent-default))
-             (let* ((mods (+ (if (ps:@ event shift-key) 1 0)
-                             (if (ps:@ event ctrl-key) 2 0)
-                             (if (ps:@ event alt-key) 4 0)
-                             (if (ps:@ event meta-key) 8 0)))
-                    (text (if (= (ps:@ (ps:@ event key) length) 1)
+             (let* ((text (if (= (ps:@ (ps:@ event key) length) 1)
                               (ps:@ event key)
                               ""))
                     (cp (if (ps:> (ps:@ text length) 0)
@@ -1186,77 +1229,73 @@ sixtieth of a second share the next frame."
                (send "key"
                      (ps:+ "buffer=" buffer-id
                            "&key=" (encode-u-r-i-component (ps:@ event key))
-                           "&mods=" mods
+                           "&mods=" (modifiers event)
                            "&cp=" cp
                            "&text=" (encode-u-r-i-component text)))))
-           (defun cell-of (event)
+           (defun pointer-position (event)
              (let ((rect (ps:chain canvas (get-bounding-client-rect))))
-               (ps:create x (ps:chain -math
-                                      (max 0 (ps:chain -math
-                                                       (min (- cols 1)
-                                                            (ps:chain -math
-                                                                      (floor (* (/ (- (ps:@ event client-x)
-                                                                                      (ps:@ rect left))
-                                                                                   (ps:@ rect width))
-                                                                                cols)))))))
-                          y (ps:chain -math
-                                      (max 0 (ps:chain -math
-                                                       (min (- rows 1)
-                                                            (ps:chain -math
-                                                                      (floor (* (/ (- (ps:@ event client-y)
-                                                                                      (ps:@ rect top))
-                                                                                   (ps:@ rect height))
-                                                                                rows))))))))))
-           (defun selection-text (origin end)
-             (let* ((x1 (ps:@ origin x))
-                    (y1 (ps:@ origin y))
-                    (x2 (ps:@ end x))
-                    (y2 (ps:@ end y))
-                    (lines (ps:chain screen-text (split "\n")))
-                    (parts (array)))
-               (when (or (> y1 y2) (and (= y1 y2) (> x1 x2)))
-                 (let ((swap-x x1) (swap-y y1))
-                   (setf x1 x2 y1 y2 x2 swap-x y2 swap-y)))
-               (loop for y from y1 to y2
-                     for line = (or (aref lines y) "")
-                     for from = (if (= y y1) x1 0)
-                     for to = (if (= y y2) (+ x2 1) (ps:@ line length))
-                     do (ps:chain parts (push (ps:chain (ps:chain line (slice from to))
-                                                       (replace (ps:regex "/\\s+$/") "")))))
-               (ps:chain parts (join "\n"))))
-           (let ((anchor nil)
-                 (dragging ps:false))
-             (defun on-down (event)
-               (when (= (ps:@ event button) 0)
-                 (ps:chain event (prevent-default))
-                 (ps:chain canvas (focus))
-                 (setf anchor (cell-of event)
-                       dragging t)
-                 (send "clear-selection" (ps:+ "buffer=" buffer-id))))
-             (defun on-move (event)
-               (when (and dragging anchor)
-                 (let ((cell (cell-of event)))
-                   (send "select"
-                         (ps:+ "buffer=" buffer-id
-                               "&x=" (ps:@ anchor x) "&y=" (ps:@ anchor y)
-                               "&x2=" (ps:@ cell x) "&y2=" (ps:@ cell y))))))
-             (defun on-up (event)
-               (when dragging
-                 (let ((cell (cell-of event)))
-                   (setf dragging ps:false)
-                   (if (and (= (ps:@ cell x) (ps:@ anchor x))
-                            (= (ps:@ cell y) (ps:@ anchor y)))
-                       (send "clear-selection" (ps:+ "buffer=" buffer-id))
-                       (send "copy"
-                             (ps:+ "buffer=" buffer-id
-                                   "&text="
-                                   (encode-u-r-i-component
-                                    (selection-text anchor cell))))))))
-             (defun on-wheel (event)
+               (ps:create x (floor (* (- (ps:@ event client-x) (ps:@ rect left))
+                                      (/ (ps:@ canvas width) (ps:@ rect width))))
+                          y (floor (* (- (ps:@ event client-y) (ps:@ rect top))
+                                      (/ (ps:@ canvas height) (ps:@ rect height)))))))
+           (defun cell-index (event)
+             (let* ((point (pointer-position event))
+                    (x (floor (/ (ps:@ point x) device-cell-w)))
+                    (y (floor (/ (ps:@ point y) device-cell-h))))
+               (+ (max 0 (min x (1- cols))) (* cols (max 0 (min y (1- rows)))))))
+           (defun copy-selection ()
+             (when (/= anchor extent)
+               (send "copy" (ps:+ "buffer=" buffer-id
+                                  "&from=" (min anchor extent) "&to=" (max anchor extent)))))
+           (defun report-mouse (event action button)
+             (let ((point (pointer-position event)))
+               (send "mouse" (ps:+ "buffer=" buffer-id "&action=" action "&button=" button
+                                   "&x=" (ps:@ point x) "&y=" (ps:@ point y)
+                                   "&mods=" (modifiers event)))))
+           (defun on-down (event)
+             (when (and (> cols 0) (<= (ps:@ event button) 2))
                (ps:chain event (prevent-default))
-               (send "scroll"
-                     (ps:+ "buffer=" buffer-id
-                           "&delta=" (if (> (ps:@ event delta-y) 0) 3 -3)))))
+               (ps:chain canvas (focus))
+               (ps:chain canvas (set-pointer-capture (ps:@ event pointer-id)))
+               (setf anchor -1 extent -1)
+               (cond
+                 ((and tracking (not (ps:@ event shift-key)))
+                  ;; Ghostty numbers left, right, middle from 1.
+                  (setf pressed (aref (array 1 3 2) (ps:@ event button)))
+                  (report-mouse event 0 pressed))
+                 ((= (ps:@ event button) 0)
+                  (setf anchor (cell-index event) extent anchor dragging t)))
+               (draw)))
+           (defun on-move (event)
+             (cond
+               (dragging
+                (let ((cell (cell-index event)))
+                  (unless (= cell extent)
+                    (setf extent cell)
+                    (draw))))
+               ((or (and pressed (>= tracking 1002))
+                    (and (= tracking 1003) (not (ps:@ event shift-key))))
+                (report-mouse event 2 pressed))))
+           (defun on-up (event)
+             (cond
+               (dragging
+                (setf dragging ps:false extent (cell-index event))
+                (when (string= (ps:@ event type) "pointercancel")
+                  (setf extent anchor))
+                (draw)
+                (copy-selection))
+               (pressed
+                (report-mouse event 1 pressed)
+                (setf pressed 0))))
+           (defun on-menu (event)
+             (when (and tracking (not (ps:@ event shift-key)))
+               (ps:chain event (prevent-default))))
+           (defun on-wheel (event)
+             (ps:chain event (prevent-default))
+             (let ((down (> (ps:@ event delta-y) 0)))
+               (if (and tracking (not (ps:@ event shift-key)))
+                   (report-mouse event 0 (if down 5 4))
+                   (send "scroll" (ps:+ "buffer=" buffer-id "&delta=" (if down 3 -3))))))
            (defun on-paste (event)
              (ps:chain event (prevent-default))
              (send "paste"
@@ -1315,9 +1354,11 @@ sixtieth of a second share the next frame."
                        (setf (ps:@ window nyxt-vt-cleanup)
                              (lambda ()
                                (ps:chain canvas (remove-event-listener "keydown" on-key))
-                               (ps:chain canvas (remove-event-listener "mousedown" on-down))
-                               (ps:chain window (remove-event-listener "mousemove" on-move))
-                               (ps:chain window (remove-event-listener "mouseup" on-up))
+                               (ps:chain canvas (remove-event-listener "pointerdown" on-down))
+                               (ps:chain canvas (remove-event-listener "pointermove" on-move))
+                               (ps:chain canvas (remove-event-listener "pointerup" on-up))
+                               (ps:chain canvas (remove-event-listener "pointercancel" on-up))
+                               (ps:chain canvas (remove-event-listener "contextmenu" on-menu))
                                (ps:chain canvas (remove-event-listener "wheel" on-wheel))
                                (ps:chain canvas (remove-event-listener "paste" on-paste))
                                (ps:chain window (remove-event-listener "resize" fit))
@@ -1328,7 +1369,8 @@ sixtieth of a second share the next frame."
                                         frame-bytes frame-bytes
                                         font-size (ps:lisp font-size)
                                         refit refit
-                                        text (lambda () screen-text)
+                                        text join-screen
+                                        copy copy-selection
                                         frames (lambda () frames)
                                         error (lambda () (ps:chain gl (get-error))))
                              (ps:@ window cl-cef-bytes)
@@ -1337,9 +1379,11 @@ sixtieth of a second share the next frame."
                                           (ps:@ window nyxt-vt))
                                  (ps:chain window nyxt-vt (frame-bytes buffer)))))
                        (ps:chain canvas (add-event-listener "keydown" on-key))
-                       (ps:chain canvas (add-event-listener "mousedown" on-down))
-                       (ps:chain window (add-event-listener "mousemove" on-move))
-                       (ps:chain window (add-event-listener "mouseup" on-up))
+                       (ps:chain canvas (add-event-listener "pointerdown" on-down))
+                       (ps:chain canvas (add-event-listener "pointermove" on-move))
+                       (ps:chain canvas (add-event-listener "pointerup" on-up))
+                       (ps:chain canvas (add-event-listener "pointercancel" on-up))
+                       (ps:chain canvas (add-event-listener "contextmenu" on-menu))
                        (ps:chain canvas (add-event-listener "wheel" on-wheel
                                                             (ps:create passive ps:false)))
                        (ps:chain canvas (add-event-listener "paste" on-paste))
@@ -1393,17 +1437,34 @@ sixtieth of a second share the next frame."
     (when id
       (find id (buffer-list) :key #'id))))
 
-(defun resize-screen (mode columns rows)
-  "Resize MODE's emulator and its pseudoterminal to COLUMNS by ROWS."
+(defun encode-mouse (mode action button x y mods)
+  "Encode a press, release or motion in the format requested by the program.
+BUTTON is zero for motion with no button held. The caller holds MODE's lock."
+  (let ((encoder (mouse-encoder mode))
+        (event (mouse-event mode)))
+    (cl-libghostty:mouse-encoder-set-from-terminal encoder (screen mode))
+    (cl-libghostty:mouse-encoder-set-any-button-pressed encoder (and (/= action 1) (<= 1 button 3)))
+    (cl-libghostty:mouse-event-set-action event action)
+    (cl-libghostty:mouse-event-set-button event (unless (zerop button) button))
+    (cl-libghostty:mouse-event-set-mods event mods)
+    (cl-libghostty:mouse-event-set-position event x y)
+    (let ((bytes (cl-libghostty:encode-mouse encoder event)))
+      (when (plusp (length bytes))
+        bytes))))
+
+(defun resize-screen (mode columns rows width height)
+  "Resize MODE to COLUMNS by ROWS cells, each WIDTH by HEIGHT pixels."
   (bt:with-lock-held ((lock mode))
-    (when (and (screen mode) (plusp columns) (plusp rows))
+    (when (and (screen mode) (plusp columns) (plusp rows) (plusp width) (plusp height))
       (setf (columns mode) columns
             (rows mode) rows
             ;; The page's grid no longer matches the packed one. The next
             ;; frame has to be complete or untouched rows stay blank.
             (packed-columns mode) nil
             (packed-rows mode) nil)
-      (cl-libghostty:terminal-resize (screen mode) columns rows)
+      (cl-libghostty:terminal-resize (screen mode) columns rows
+                                     :cell-width width :cell-height height)
+      (cl-libghostty:mouse-encoder-set-size (mouse-encoder mode) columns rows width height)
       (when (pty mode)
         (terminal:resize (pty mode) rows columns))
       (request-frame mode))))
@@ -1434,7 +1495,7 @@ sixtieth of a second share the next frame."
     (cl-libghostty:encode-key encoder event)))
 
 (defun handle-terminal-request (url)
-  "Apply a key, paste, resize, or ready request from the terminal page."
+  "Handle input and viewport requests from the terminal page."
   (let* ((params (quri:uri-query-params (quri:uri url)))
          (buffer (buffer-by-id (assoc-value params "buffer" :test #'equal)))
          (mode (and buffer (find-mode buffer 'terminal-mode)))
@@ -1468,28 +1529,32 @@ sixtieth of a second share the next frame."
              (when delta
                (bt:with-lock-held ((lock mode))
                  (when (screen mode)
-                   (cl-libghostty:scroll-viewport (screen mode) delta))))))
-          ((string= action "select")
-           (setf (selection-start mode)
-                 (cons (or (query-integer params "x") 0)
-                       (or (query-integer params "y") 0))
-                 (selection-end mode)
-                 (cons (or (query-integer params "x2") 0)
-                       (or (query-integer params "y2") 0))
-                 (selection-dirty-p mode) t))
+                   (cl-libghostty:scroll-viewport (screen mode) delta)
+                   (request-frame mode))))))
+          ((string= action "mouse")
+           (bt:with-lock-held ((lock mode))
+             (when (screen mode)
+               (when-let ((bytes (encode-mouse mode
+                                               (query-integer params "action")
+                                               (query-integer params "button")
+                                               (query-integer params "x")
+                                               (query-integer params "y")
+                                               (query-integer params "mods"))))
+                 (terminal:enqueue-input pty bytes)))))
           ((string= action "copy")
-           (let ((text (or (assoc-value params "text" :test #'equal) "")))
+           (let ((text (bt:with-lock-held ((lock mode))
+                         (when (render-state mode)
+                           (selection-text mode (query-integer params "from")
+                                           (query-integer params "to"))))))
              (when (plusp (length text))
-               (setf (clipboard-text) text))))
-          ((string= action "clear-selection")
-           (setf (selection-start mode) nil
-                 (selection-end mode) nil
-                 (selection-dirty-p mode) t))
+               (copy-to-clipboard text))))
           ((string= action "resize")
            (let ((columns (query-integer params "columns"))
-                 (rows (query-integer params "rows")))
-             (when (and columns rows)
-               (resize-screen mode columns rows))))
+                 (rows (query-integer params "rows"))
+                 (width (query-integer params "width"))
+                 (height (query-integer params "height")))
+             (when (and columns rows width height)
+               (resize-screen mode columns rows width height))))
           ((string= action "ready")
            (bt:with-lock-held ((lock mode))
              (setf (page-ready-p mode) t
@@ -1515,6 +1580,8 @@ The shell runs on a pseudoterminal in this process. Output is emulated with
 libghostty-vt and drawn on a WebGL grid.
 The buffer title is the title the program sets. While another program is in the
 foreground, the title is that program's name.
+Drag to copy text to the system clipboard. Hold Shift while dragging when
+an application handles the mouse. C-Shift-c copies the selection again.
 Keys go to the terminal. C-v and C-Shift-v paste the clipboard.
 C-+ and C-= increase the font size, C-- decreases it, and C-0 restores it.
 C-M-z runs `toggle-terminal-keys', which gives the keys to Nyxt instead. The
@@ -1524,6 +1591,7 @@ same binding sends them back."
       keyscheme:default
       (list
        "C-M-z" 'toggle-terminal-keys
+       "C-shift-c" 'copy
        "C-v" 'paste
        "C-shift-v" 'paste
        "C-+" 'increase-font-size
@@ -1533,6 +1601,7 @@ same binding sends them back."
       keyscheme:vi-insert
       (list
        "C-M-z" 'toggle-terminal-keys
+       "C-shift-c" 'copy
        "C-v" 'paste
        "C-shift-v" 'paste
        "C-+" 'increase-font-size
@@ -1567,6 +1636,9 @@ When NIL, Nyxt keybindings handle them. `toggle-terminal-keys' switches this.")
    (row-cells nil :export nil :documentation "Cell cursor for one row.")
    (key-encoder nil :export nil :documentation "Keyboard encoder for this terminal.")
    (key-event nil :export nil :documentation "Reused key event.")
+   (mouse-encoder nil :export nil :documentation "Mouse encoder for this terminal.")
+   (mouse-event nil :export nil :documentation "Reused mouse event.")
+   (mouse-tracking 0 :export nil :documentation "Mouse mode sent in the last frame.")
    (lock (bt:make-lock "terminal-vt") :export nil :documentation "Serializes emulator access.")
    (frame-thread nil :export nil :documentation "Thread that publishes viewports.")
    (frame-cond
@@ -1625,19 +1697,6 @@ when this still matches the viewport.")
     :type string
     :export nil
     :documentation "The last title read from the emulator.")
-   (selection-start
-    nil
-    :export nil
-    :documentation "The cell where the mouse selection starts, or NIL.")
-   (selection-end
-    nil
-    :export nil
-    :documentation "The cell where the mouse selection ends, or NIL.")
-   (selection-dirty-p
-    nil
-    :type boolean
-    :export nil
-    :documentation "Whether the selection changed since the last frame.")
    (delete-handler
     nil
     :export nil
@@ -1666,13 +1725,9 @@ and the cursor is drawn by recoloring its cell, so those rows are sent again."
         when (and (integerp y) (<= 0 y (1- rows)))
           collect y))
 
-(defun partial-frame-p (mode dirty selection-p columns rows)
-  "Return whether MODE can send changed rows instead of the whole grid.
-A full frame is required when DIRTY is `:FULL', SELECTION-P is true, or the
-page has not drawn this COLUMNS by ROWS grid yet. Selection highlight is
-applied while packing, so libghostty does not mark those rows dirty."
-  (and (not selection-p)
-       (not (eq dirty :full))
+(defun partial-frame-p (mode dirty columns rows)
+  "Return whether the page already has the unchanged rows of this grid."
+  (and (not (eq dirty :full))
        (eql (packed-columns mode) columns)
        (eql (packed-rows mode) rows)))
 
@@ -1686,44 +1741,44 @@ applied while packing, so libghostty does not mark those rows dirty."
         ys)))
 
 (defun publish-frame (mode)
-  "Copy the screen into the render state and send it when cells or the cursor changed.
+  "Send a frame when the cells, cursor or mouse tracking mode change.
 A cursor move does not dirty any row, so the cursor is compared with the last
 frame. A key repeat changes one row. That row is sent by itself once the page
-has the rest of the grid. The whole grid is sent when most rows changed, the
-selection changed, or the page has not drawn this size yet."
+has the rest of the grid. A mode change can occur without any visible output."
   (let ((dirty nil)
-        (selection-p nil)
-        (cursor-moved nil)
-        (sent nil))
+        (changed nil))
     (bt:with-lock-held ((lock mode))
       (when (and (running-p mode) (page-ready-p mode) (screen mode))
-        (setf selection-p (selection-dirty-p mode)
-              (selection-dirty-p mode) nil
-              dirty (cl-libghostty:render-state-update (render-state mode)
-                                                       (screen mode)))
+        (setf dirty (cl-libghostty:render-state-update (render-state mode) (screen mode)))
         (let* ((cursor (viewport-cursor (render-state mode)))
+               (tracking (cl-libghostty:mouse-tracking-mode (screen mode)))
                (columns (or (cl-libghostty:render-columns (render-state mode))
                             (columns mode)))
                (rows (or (cl-libghostty:render-rows (render-state mode))
                          (rows mode))))
-          (setf cursor-moved (not (equal cursor (last-cursor mode))))
-          (when (or selection-p cursor-moved (member dirty '(:partial :full)))
-            (let ((ys (when (partial-frame-p mode dirty selection-p
-                                             columns rows)
+          (when (or (null (packed-columns mode))
+                    (/= tracking (mouse-tracking mode))
+                    (not (equal cursor (last-cursor mode)))
+                    (member dirty '(:partial :full)))
+            (let ((ys (when (partial-frame-p mode dirty columns rows)
                         (rows-for-frame mode cursor rows))))
               (if (consp ys)
                   (pack-rows mode ys)
                   (pack-viewport mode)))
+            ;; Both full and partial frames reserve bytes 12-13 for mouse tracking.
+            (put-u16 (frame-octets mode) 12 tracking)
             (note-screen-title mode)
-            (setf (last-cursor mode) cursor)))))
-    (when (or selection-p cursor-moved (member dirty '(:partial :full)))
-      (setf sent (send-viewport mode))
-      (bt:with-lock-held ((lock mode))
-        (unless sent
-          (setf (packed-columns mode) nil
-                (packed-rows mode) nil))
-        (when (and (member dirty '(:partial :full)) (render-state mode))
-          (cl-libghostty:render-state-clean (render-state mode)))))))
+            (setf changed t
+                  (mouse-tracking mode) tracking
+                  (last-cursor mode) cursor)))))
+    (when changed
+      (let ((sent (send-viewport mode)))
+        (bt:with-lock-held ((lock mode))
+          (unless sent
+            (setf (packed-columns mode) nil
+                  (packed-rows mode) nil))
+          (when (and (member dirty '(:partial :full)) (render-state mode))
+            (cl-libghostty:render-state-clean (render-state mode))))))))
 
 (defun program-argv (mode)
   "Return the program and arguments for MODE."
@@ -1739,6 +1794,12 @@ selection changed, or the page has not drawn this size yet."
   (setf (last-cursor mode) nil
         (packed-columns mode) nil
         (packed-rows mode) nil)
+  (when (mouse-event mode)
+    (cl-libghostty:mouse-event-free (mouse-event mode))
+    (setf (mouse-event mode) nil))
+  (when (mouse-encoder mode)
+    (cl-libghostty:mouse-encoder-free (mouse-encoder mode))
+    (setf (mouse-encoder mode) nil))
   (when (key-event mode)
     (cl-libghostty:key-event-free (key-event mode))
     (setf (key-event mode) nil))
@@ -1817,7 +1878,10 @@ selection changed, or the page has not drawn this size yet."
         (row-iterator mode) (cl-libghostty:row-iterator-new)
         (row-cells mode) (cl-libghostty:row-cells-new)
         (key-encoder mode) (cl-libghostty:key-encoder-new)
-        (key-event mode) (cl-libghostty:key-event-new))
+        (key-event mode) (cl-libghostty:key-event-new)
+        (mouse-encoder mode) (cl-libghostty:mouse-encoder-new)
+        (mouse-event mode) (cl-libghostty:mouse-event-new))
+  (cl-libghostty:mouse-encoder-set-track-last-cell (mouse-encoder mode) t)
   (configure-scrollback (screen mode))
   (apply-theme-colors (screen mode))
   (setf (running-p mode) t
@@ -1907,6 +1971,12 @@ selection changed, or the page has not drawn this size yet."
     (set-font-size buffer (if mode
                               (or (font-size-default mode) *default-font-size*)
                               *default-font-size*))))
+
+(define-command copy (buffer)
+  "Copy the terminal selection in BUFFER to the system clipboard."
+  (ps-eval :async t :buffer buffer
+    (when (ps:@ window nyxt-vt)
+      (ps:chain window nyxt-vt (copy)))))
 
 (define-command paste (buffer)
   "Paste the clipboard into BUFFER's terminal."
