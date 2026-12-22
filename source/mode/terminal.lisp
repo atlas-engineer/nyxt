@@ -2,7 +2,7 @@
 ;;;; SPDX-License-Identifier: BSD-3-Clause
 
 (nyxt:define-package :nyxt/mode/terminal
-  (:documentation "Package for `terminal-mode'.
+  (:documentation "Package for `terminal-mode' and `terminal-copy-mode'.
 The mode runs a shell on a pseudoterminal and emulates it with libghostty-vt.
 A WebGL page draws the viewport. The buffer title is the title the program
 sets, or the foreground program's name. Keys go to the terminal. C-M-z runs
@@ -59,6 +59,7 @@ layout(location = 3) in vec3 bg;
 layout(location = 4) in float style;
 uniform vec2 grid;
 uniform ivec2 selection;
+uniform int copyCursor;
 uniform vec2 atlasGrid;
 uniform vec2 atlasInset;
 out vec2 vUv;
@@ -83,6 +84,10 @@ void main() {
   vCorner = corner;
   vFg = fg;
   vBg = id >= selection.x && id <= selection.y ? vec3(0.2, 0.6, 1.0) : bg;
+  if (id == copyCursor) {
+    vFg = vec3(0.08);
+    vBg = vec3(1.0, 0.74, 0.18);
+  }
   vStyle = style;
 }
 ")
@@ -147,24 +152,15 @@ A copy in `~/.local/lib' is used when the variable is unset."
                  (ldb (byte 8 8) value)
                  (ldb (byte 8 0) value))))))))
 
-(defun set-screen-color (screen option rgb)
-  "Set SCREEN's libghostty color OPTION to RGB."
-  (cffi:with-foreign-object (color :uint8 3)
-    (setf (cffi:mem-aref color :uint8 0) (first rgb)
-          (cffi:mem-aref color :uint8 1) (second rgb)
-          (cffi:mem-aref color :uint8 2) (third rgb))
-    (cffi:foreign-funcall "ghostty_terminal_set"
-                          :pointer screen :int option :pointer color :int)))
-
 (defun apply-theme-colors (screen)
   "Use the browser theme for SCREEN's default foreground and background.
 The previous terminal took these from the theme, so a light theme stays light."
   (let ((theme (theme *browser*)))
     (when theme
       (when-let ((foreground (css-color-rgb (theme:on-background-color theme))))
-        (set-screen-color screen 12 foreground))
+        (cl-libghostty:terminal-set-color screen :foreground foreground))
       (when-let ((background (css-color-rgb (theme:background-color theme))))
-        (set-screen-color screen 13 background)))))
+        (cl-libghostty:terminal-set-color screen :background background)))))
 
 (defun configure-scrollback (screen)
   "Keep about 5000 lines, matching the previous terminal's scrollback."
@@ -266,46 +262,24 @@ A blank TEXT names the terminal itself."
       (cl-libghostty:cell-style-flags cells)
       0))
 
-(defun cell-wide (cells)
-  "Return the width class of the current cell.
-0 is narrow, 1 is wide, 2 is the spacer after a wide character, and 3 is the
-spacer at the end of a wrapped line. A spacer is not drawn."
-  (cffi:with-foreign-objects ((raw :uint64) (wide :int))
-    (if (and (zerop (cffi:foreign-funcall "ghostty_render_state_row_cells_get"
-                                          :pointer cells :int 1 :pointer raw :int))
-             (zerop (cffi:foreign-funcall "ghostty_cell_get"
-                                          :uint64 (cffi:mem-ref raw :uint64)
-                                          :int 3 :pointer wide :int)))
-        (cffi:mem-ref wide :int)
-        0)))
-
-(defun row-wrapped-p (iterator)
-  "Return whether the current row continues onto the next one."
-  (cffi:with-foreign-objects ((row :uint64) (wrapped :bool))
-    (and (zerop (cffi:foreign-funcall "ghostty_render_state_row_get"
-                                     :pointer iterator :int 2 :pointer row :int))
-         (zerop (cffi:foreign-funcall "ghostty_row_get"
-                                     :uint64 (cffi:mem-ref row :uint64)
-                                     :int 1 :pointer wrapped :int))
-         (cffi:mem-ref wrapped :bool))))
-
 (defun selected-row-text (cells left right)
   "Read whole graphemes between LEFT and RIGHT, counting wide characters once."
   (cl-libghostty:cell-select cells left)
-  (when (and (plusp left) (= 2 (cell-wide cells)))
+  (when (and (plusp left) (eq :spacer-tail (cl-libghostty:cell-width cells)))
     (decf left))
   (with-output-to-string (out)
     (loop for x from left to right
           do (cl-libghostty:cell-select cells x)
-          when (< (cell-wide cells) 2)
+          when (member (cl-libghostty:cell-width cells) '(:narrow :wide))
             do (let ((text (cl-libghostty:cell-text cells)))
                  (if (or (zerop (length text))
                          (logtest cl-libghostty:+style-invisible+ (cell-flags cells)))
                      (write-char #\Space out)
                      (write-string text out))))))
 
-(defun selection-text (mode from to)
+(defun selection-text (mode from to &key continues-p)
   "Read inclusive cell indices FROM through TO from the last rendered viewport.
+CONTINUES-P includes the line break before the next viewport, unless wrapped.
 The caller holds MODE's lock."
   (let* ((state (render-state mode))
          (columns (cl-libghostty:render-columns state))
@@ -324,27 +298,139 @@ The caller holds MODE's lock."
                    (let* ((left (if (= y first-row) (mod from columns) 0))
                           (right (if (= y last-row) (mod to columns) (1- columns)))
                           (line (selected-row-text cells left right))
-                          (wrapped (and (< y last-row) (row-wrapped-p iterator))))
+                          (more (or (< y last-row) continues-p))
+                          (wrapped (and more (cl-libghostty:row-wrapped-p iterator))))
                      (write-string (if wrapped line (string-right-trim " " line)) out)
-                     (when (and (< y last-row) (not wrapped))
+                     (when (and more (not wrapped))
                        (terpri out))))))))
 
+(defun show-copy-row (mode copy row)
+  "Show ROW at the top of the copy viewport, subject to scrollback limits."
+  (cl-libghostty:scroll-to-row (screen mode) row)
+  (setf (copy-top copy) (cl-libghostty:terminal-scrollbar (screen mode))
+        (packed-columns mode) nil)
+  (cl-libghostty:render-state-update (render-state mode) (screen mode)))
+
+(defun marked-text (mode copy)
+  "Read the marked cells in scrollback order, one viewport at a time.
+With no mark, copy the current row. The caller holds MODE's lock and exits
+copy mode after reading."
+  (let* ((columns (columns mode))
+         (count (* columns (rows mode)))
+         (cursor (copy-cursor copy))
+         (mark (copy-anchor copy))
+         (from (if mark (min mark cursor) (* columns (floor cursor columns))))
+         (to (if mark (max mark cursor) (+ from columns -1))))
+    (with-output-to-string (out)
+      (loop while (<= from to)
+            do (unless (<= 0 (- from (* columns (copy-top copy))) (1- count))
+                 (show-copy-row mode copy (floor from columns)))
+               (let* ((base (* columns (copy-top copy)))
+                      (end (min to (+ base count -1))))
+                 (unless (<= base from end)
+                   (return-from marked-text nil))
+                 (write-string (selection-text mode (- from base) (- end base)
+                                               :continues-p (< end to))
+                               out)
+                 (setf from (1+ end)))))))
+
+(defun reset-copy-cursor (mode copy)
+  "Start at the program cursor or the first visible cell in scrollback."
+  (cl-libghostty:render-state-update (render-state mode) (screen mode))
+  (multiple-value-bind (x y) (cl-libghostty:render-cursor (render-state mode))
+    (setf (copy-top copy) (cl-libghostty:terminal-scrollbar (screen mode))
+          (copy-cursor copy) (+ (or x 0) (* (columns mode) (+ (copy-top copy) (or y 0))))
+          (copy-anchor copy) nil
+          (copy-dirty-p copy) t
+          (packed-columns mode) nil))
+  (request-frame mode))
+
+(defun copy-row-cells (mode copy row)
+  "Point the cell iterator at the visible scrollback row ROW."
+  (let ((iterator (row-iterator mode)))
+    (cl-libghostty:row-iterator-load (render-state mode) iterator)
+    (loop while (cl-libghostty:row-next iterator)
+          when (= (- row (copy-top copy)) (cl-libghostty:row-viewport-y iterator))
+            return (cl-libghostty:row-cells-load iterator (row-cells mode)))))
+
+(defun copy-line-end (mode copy row)
+  "Return the last nonblank column of ROW, counting cells rather than characters."
+  (loop with cells = (copy-row-cells mode copy row)
+        for x downfrom (1- (columns mode)) to 0
+        do (cl-libghostty:cell-select cells x)
+        unless (member (cl-libghostty:cell-text cells) '("" " ") :test #'equal)
+          return x
+        finally (return 0)))
+
+(defun move-copy-cursor (mode copy row column &key page-p (top (copy-top copy)))
+  "Move to ROW and COLUMN without moving the program cursor."
+  (let* ((rows (rows mode))
+         (columns (columns mode))
+         (last-row (1- (nth-value 1 (cl-libghostty:terminal-scrollbar (screen mode)))))
+         (target (if (eq row :last) last-row (max 0 (min row last-row))))
+         (new-top (cond
+                    (page-p (let ((delta (- row (floor (copy-cursor copy) columns))))
+                              (max 0 (min (- (1+ last-row) rows) (+ top delta)))))
+                    ((< target top) target)
+                    ((>= target (+ top rows)) (- (1+ target) rows))
+                    (t top))))
+    (unless (= (copy-top copy) new-top)
+      (show-copy-row mode copy new-top))
+    (when (eq column :end)
+      (setf column (copy-line-end mode copy target)))
+    (setf (copy-cursor copy) (+ (* columns target) (max 0 (min (1- columns) column)))
+          (copy-dirty-p copy) t)
+    (request-frame mode)))
+
+(defun move-copy-word (mode copy step)
+  "Move to the first or last cell of a word. A soft wrap does not end a word."
+  (let* ((columns (columns mode))
+         (rows (rows mode))
+         (top (copy-top copy))
+         (total (nth-value 1 (cl-libghostty:terminal-scrollbar (screen mode))))
+         (cursor (copy-cursor copy))
+         (forward-p (plusp step))
+         (target nil))
+    (block scan
+      (loop for row = (floor cursor columns) then (+ row step)
+            for first-column = (+ (mod cursor columns) step) then (if forward-p 0 (1- columns))
+            while (<= 0 row (1- total))
+            do (unless (<= (copy-top copy) row (+ (copy-top copy) rows -1))
+                 (show-copy-row mode copy (if forward-p row (max 0 (- (1+ row) rows)))))
+               (let ((cells (copy-row-cells mode copy row))
+                     (wrapped (cl-libghostty:row-wrapped-p (row-iterator mode))))
+                 (when (and target (not forward-p) (not wrapped))
+                   (return))
+                 (loop for x = first-column then (+ x step)
+                       while (<= 0 x (1- columns))
+                       do (cl-libghostty:cell-select cells x)
+                       when (member (cl-libghostty:cell-width cells) '(:narrow :wide))
+                         do (let ((text (cl-libghostty:cell-text cells)))
+                              (cond
+                                ((and (plusp (length text)) (alphanumericp (char text 0)))
+                                 (setf target (+ (* row columns) x)))
+                                (target (return-from scan)))))
+                 (when (and target forward-p (not wrapped))
+                   (return)))))
+    ;; Scanning can load a whole page even when the cursor moves just one row.
+    (multiple-value-bind (row column) (floor (or target cursor) columns)
+      (move-copy-cursor mode copy row column :top top))))
+
 (defun write-cell (octets offset cells foreground background cursor-color
-                   cursor-p wide previous)
+                   cursor-p width previous)
   "Pack the current cell of CELLS at OFFSET.
 Inverse swaps the resolved colors, which is how `top' draws its header bar.
 A cursor cell uses CURSOR-COLOR behind the glyph and BACKGROUND for the glyph,
 which is a solid block on an empty cell. Invisible text is packed as a space.
-WIDE is the result of `cell-wide'. A spacer after a wide character repeats
+WIDTH is the result of `cl-libghostty:cell-width'. A spacer after a wide character repeats
 PREVIOUS so the page can draw the right half of that glyph."
   (let ((fore (or (cl-libghostty:cell-foreground cells) foreground))
         (back (or (cl-libghostty:cell-background cells) background))
         (flags (cell-flags cells))
-        (text (cl-libghostty:cell-text cells)))
-    (cond ((= wide 2)
-           (setf text (or previous "")))
-          ((= wide 3)
-           (setf text "")))
+        (text (case width
+                (:spacer-tail previous)
+                (:spacer-head "")
+                (otherwise (cl-libghostty:cell-text cells)))))
     (when (plusp (logand flags cl-libghostty:+style-inverse+))
       (rotatef fore back))
     (when cursor-p
@@ -355,7 +441,7 @@ PREVIOUS so the page can draw the right half of that glyph."
     (put-u32 octets offset (cell-codepoint text))
     (write-rgb octets (+ offset 4) fore)
     (setf (aref octets (+ offset 7))
-          (logior (if (= wide 2) 8 0)
+          (logior (if (eq width :spacer-tail) 8 0)
                   (if (plusp (logand flags cl-libghostty:+style-underline-mask+))
                       1
                       0)
@@ -387,19 +473,18 @@ The cursor cell itself is recolored by `write-cell'."
   "Pack viewport row Y into OCTETS starting at BASE."
   (cl-libghostty:row-cells-load (row-iterator mode) (row-cells mode))
   (loop with previous = ""
+        with cursor-row-p = (and cursor-visible cursor-x cursor-y (= y cursor-y)
+                                 (not (active-copy-mode mode)))
         for x below columns
-        for wide = (progn
-                     (cl-libghostty:cell-select (row-cells mode) x)
-                     (cell-wide (row-cells mode)))
+        for width = (progn
+                      (cl-libghostty:cell-select (row-cells mode) x)
+                      (cl-libghostty:cell-width (row-cells mode)))
         do (write-cell octets (+ base (* x 12)) (row-cells mode)
                        foreground background cursor
-                       (and cursor-visible
-                            cursor-x cursor-y
-                            (= x cursor-x)
-                            (= y cursor-y))
-                       wide previous)
+                       (and cursor-row-p (= x cursor-x))
+                       width previous)
            (setf previous
-                 (if (= wide 1)
+                 (if (eq width :wide)
                      (or (cl-libghostty:cell-text (row-cells mode)) "")
                      ""))))
 
@@ -600,6 +685,8 @@ sixtieth of a second share the next frame."
                 (instance-floats nil)
                 (grid-location nil)
                 (selection-location nil)
+                (copy-cursor-location nil)
+                (copy-cursor -1)
                 (anchor -1)
                 (extent -1)
                 (dragging ps:false)
@@ -940,6 +1027,7 @@ sixtieth of a second share the next frame."
                        atlas (build-atlas device-cell-w device-cell-h)
                        grid-location (ps:chain gl (get-uniform-location program "grid"))
                        selection-location (ps:chain gl (get-uniform-location program "selection"))
+                       copy-cursor-location (ps:chain gl (get-uniform-location program "copyCursor"))
                        gl-program program
                        atlas-grid-location (ps:chain gl (get-uniform-location program "atlasGrid"))
                        atlas-inset-location (ps:chain gl (get-uniform-location program "atlasInset")))
@@ -999,8 +1087,10 @@ sixtieth of a second share the next frame."
                                         grid-w
                                         grid-h)))
                (ps:chain gl (uniform2f grid-location cols rows))
+               (ps:chain gl (uniform1i copy-cursor-location copy-cursor))
                (ps:chain gl (uniform2i selection-location (min anchor extent)
-                                       (if (= anchor extent) -1 (max anchor extent))))
+                                       (if (or (< anchor 0) (= anchor extent))
+                                           -1 (max anchor extent))))
                (ps:chain gl (draw-arrays-instanced (ps:@ gl "TRIANGLES") 0 6 (* cols rows)))))
            (defun decode (b64)
              (if (ps:@ -uint8-array from-base64)
@@ -1076,10 +1166,19 @@ sixtieth of a second share the next frame."
                (let* ((n-cols (ps:chain view (get-uint16 0 t)))
                       (n-rows (ps:chain view (get-uint16 2 t)))
                       (count (* n-cols n-rows)))
-                 (setf tracking (ps:chain view (get-uint16 12 t))
-                       (ps:@ canvas style cursor) (if (> tracking 0) "default" "text"))
-                 (unless dragging
-                   (setf anchor -1 extent -1))
+                 (if (= (ps:chain view (get-uint8 8)) 2)
+                     (setf copy-cursor (ps:chain view (get-uint32 4 t))
+                           anchor (ps:chain view (get-int32 12 t))
+                           extent copy-cursor
+                           tracking 0
+                           pressed 0
+                           dragging ps:false)
+                     (progn
+                       (setf copy-cursor -1
+                             tracking (ps:chain view (get-uint16 12 t)))
+                       (unless dragging
+                         (setf anchor -1 extent -1))))
+                 (setf (ps:@ canvas style cursor) (if (> tracking 0) "default" "text"))
                  (if (= (ps:chain view (get-uint8 9)) 1)
                      (apply-rows view byte-length n-cols n-rows)
                      (progn
@@ -1244,7 +1343,7 @@ sixtieth of a second share the next frame."
                     (y (floor (/ (ps:@ point y) device-cell-h))))
                (+ (max 0 (min x (1- cols))) (* cols (max 0 (min y (1- rows)))))))
            (defun copy-selection ()
-             (when (/= anchor extent)
+             (when (and (< copy-cursor 0) (/= anchor extent))
                (send "copy" (ps:+ "buffer=" buffer-id
                                   "&from=" (min anchor extent) "&to=" (max anchor extent)))))
            (defun report-mouse (event action button)
@@ -1253,7 +1352,7 @@ sixtieth of a second share the next frame."
                                    "&x=" (ps:@ point x) "&y=" (ps:@ point y)
                                    "&mods=" (modifiers event)))))
            (defun on-down (event)
-             (when (and (> cols 0) (<= (ps:@ event button) 2))
+             (when (and (< copy-cursor 0) (> cols 0) (<= (ps:@ event button) 2))
                (ps:chain event (prevent-default))
                (ps:chain canvas (focus))
                (ps:chain canvas (set-pointer-capture (ps:@ event pointer-id)))
@@ -1467,7 +1566,12 @@ BUTTON is zero for motion with no button held. The caller holds MODE's lock."
       (cl-libghostty:mouse-encoder-set-size (mouse-encoder mode) columns rows width height)
       (when (pty mode)
         (terminal:resize (pty mode) rows columns))
-      (request-frame mode))))
+      ;; Reflow invalidates cell indices, but keys must still stay out of the pty.
+      (if (and (active-copy-mode mode)
+               (or (/= columns (cl-libghostty:render-columns (render-state mode)))
+                   (/= rows (cl-libghostty:render-rows (render-state mode)))))
+          (reset-copy-cursor mode (active-copy-mode mode))
+          (request-frame mode)))))
 
 (defun key-text (text mods)
   "Return TEXT when it should be encoded as characters."
@@ -1503,6 +1607,31 @@ BUTTON is zero for motion with no button held. The caller holds MODE's lock."
     (when pty
       (let ((action (request-action url)))
         (cond
+          ((string= action "resize")
+           (let ((columns (query-integer params "columns"))
+                 (rows (query-integer params "rows"))
+                 (width (query-integer params "width"))
+                 (height (query-integer params "height")))
+             (when (and columns rows width height)
+               (resize-screen mode columns rows width height))))
+          ((string= action "ready")
+           (bt:with-lock-held ((lock mode))
+             (setf (page-ready-p mode) t
+                   (packed-columns mode) nil
+                   (packed-rows mode) nil)
+             (request-frame mode)))
+          ((string= action "scroll")
+           (when-let ((delta (query-integer params "delta")))
+             (bt:with-lock-held ((lock mode))
+               (when (screen mode)
+                 (if-let ((copy (active-copy-mode mode)))
+                   (multiple-value-bind (row column) (floor (copy-cursor copy) (columns mode))
+                     (move-copy-cursor mode copy (+ row delta) column :page-p t))
+                   (progn
+                     (cl-libghostty:scroll-viewport (screen mode) delta)
+                     (request-frame mode)))))))
+          ;; The last frame on the canvas can lag behind a mode change.
+          ((active-copy-mode mode) nil)
           ((string= action "key")
            (let ((octets (encode-browser-key
                           mode
@@ -1524,13 +1653,6 @@ BUTTON is zero for motion with no button held. The caller holds MODE's lock."
                  (when (screen mode)
                    (cl-libghostty:scroll-to-bottom (screen mode))))
                (terminal:enqueue-input pty octets))))
-          ((string= action "scroll")
-           (let ((delta (query-integer params "delta")))
-             (when delta
-               (bt:with-lock-held ((lock mode))
-                 (when (screen mode)
-                   (cl-libghostty:scroll-viewport (screen mode) delta)
-                   (request-frame mode))))))
           ((string= action "mouse")
            (bt:with-lock-held ((lock mode))
              (when (screen mode)
@@ -1547,20 +1669,7 @@ BUTTON is zero for motion with no button held. The caller holds MODE's lock."
                            (selection-text mode (query-integer params "from")
                                            (query-integer params "to"))))))
              (when (plusp (length text))
-               (copy-to-clipboard text))))
-          ((string= action "resize")
-           (let ((columns (query-integer params "columns"))
-                 (rows (query-integer params "rows"))
-                 (width (query-integer params "width"))
-                 (height (query-integer params "height")))
-             (when (and columns rows width height)
-               (resize-screen mode columns rows width height))))
-          ((string= action "ready")
-           (bt:with-lock-held ((lock mode))
-             (setf (page-ready-p mode) t
-                   (packed-columns mode) nil
-                   (packed-rows mode) nil)
-             (request-frame mode))))))))
+               (copy-to-clipboard text)))))))))
 
 (define-internal-scheme "nyxt-terminal"
     (lambda (url)
@@ -1574,6 +1683,19 @@ BUTTON is zero for motion with no button held. The caller holds MODE's lock."
   (lambda (condition)
     (log:debug "Terminal scheme failed: ~a" condition)))
 
+(defun terminal-bindings ()
+  "Return the bindings for `terminal-mode'."
+  (list
+   "C-M-z" 'toggle-terminal-keys
+   "C-shift-x" 'terminal-copy-mode
+   "C-shift-c" 'copy
+   "C-v" 'paste
+   "C-shift-v" 'paste
+   "C-+" 'increase-font-size
+   "C-=" 'increase-font-size
+   "C-hyphen" 'decrease-font-size
+   "C-0" 'reset-font-size))
+
 (define-mode terminal-mode ()
   "A terminal in the buffer.
 The shell runs on a pseudoterminal in this process. Output is emulated with
@@ -1582,32 +1704,15 @@ The buffer title is the title the program sets. While another program is in the
 foreground, the title is that program's name.
 Drag to copy text to the system clipboard. Hold Shift while dragging when
 an application handles the mouse. C-Shift-c copies the selection again.
-Keys go to the terminal. C-v and C-Shift-v paste the clipboard.
+C-Shift-x toggles `terminal-copy-mode' for keyboard selection in scrollback.
+Outside copy mode, keys go to the terminal. C-v and C-Shift-v paste the clipboard.
 C-+ and C-= increase the font size, C-- decreases it, and C-0 restores it.
 C-M-z runs `toggle-terminal-keys', which gives the keys to Nyxt instead. The
 same binding sends them back."
   ((keyscheme-map
     (define-keyscheme-map "terminal-mode" ()
-      keyscheme:default
-      (list
-       "C-M-z" 'toggle-terminal-keys
-       "C-shift-c" 'copy
-       "C-v" 'paste
-       "C-shift-v" 'paste
-       "C-+" 'increase-font-size
-       "C-=" 'increase-font-size
-       "C-hyphen" 'decrease-font-size
-       "C-0" 'reset-font-size)
-      keyscheme:vi-insert
-      (list
-       "C-M-z" 'toggle-terminal-keys
-       "C-shift-c" 'copy
-       "C-v" 'paste
-       "C-shift-v" 'paste
-       "C-+" 'increase-font-size
-       "C-=" 'increase-font-size
-       "C-hyphen" 'decrease-font-size
-       "C-0" 'reset-font-size)))
+      keyscheme:default (terminal-bindings)
+      keyscheme:vi-insert (terminal-bindings)))
    (font-size
     *default-font-size*
     :documentation "Face size in CSS pixels.
@@ -1639,6 +1744,10 @@ When NIL, Nyxt keybindings handle them. `toggle-terminal-keys' switches this.")
    (mouse-encoder nil :export nil :documentation "Mouse encoder for this terminal.")
    (mouse-event nil :export nil :documentation "Reused mouse event.")
    (mouse-tracking 0 :export nil :documentation "Mouse mode sent in the last frame.")
+   (active-copy-mode
+    nil
+    :export nil
+    :documentation "The `terminal-copy-mode' holding the viewport, or NIL for live output.")
    (lock (bt:make-lock "terminal-vt") :export nil :documentation "Serializes emulator access.")
    (frame-thread nil :export nil :documentation "Thread that publishes viewports.")
    (frame-cond
@@ -1740,37 +1849,60 @@ and the cursor is drawn by recoloring its cell, so those rows are sent again."
         :full
         ys)))
 
+(defun pack-copy-frame (mode copy)
+  "Keep the render state fixed while the program continues to write.
+Cursor movement alone needs only a partial frame with no changed rows."
+  (when (or (copy-dirty-p copy) (null (packed-columns mode)))
+    (if (packed-columns mode)
+        (let ((octets (frame-octets mode)))
+          (setf (frame-length mode) 16
+                (aref octets 9) 1)
+          (put-u16 octets 10 0))
+        (pack-viewport mode))
+    ;; Cursor kind 2 uses the cursor and mouse fields for the two cell indices.
+    (let ((octets (frame-octets mode))
+          (base (* (columns mode) (copy-top copy)))
+          (last-cell (1- (* (columns mode) (rows mode)))))
+      (setf (aref octets 8) 2)
+      (put-u32 octets 4 (- (copy-cursor copy) base))
+      (put-u32 octets 12 (if (copy-anchor copy)
+                             (max 0 (min last-cell (- (copy-anchor copy) base)))
+                             -1)))
+    (setf (copy-dirty-p copy) nil)
+    t))
+
+(defun pack-live-frame (mode)
+  "Pack a frame when the cells, cursor or mouse tracking mode change.
+A cursor move or mode change does not necessarily dirty any row."
+  (let* ((state (render-state mode))
+         (dirty (cl-libghostty:render-state-update state (screen mode)))
+         (cursor (viewport-cursor state))
+         (tracking (cl-libghostty:mouse-tracking-mode (screen mode)))
+         (columns (or (cl-libghostty:render-columns state) (columns mode)))
+         (rows (or (cl-libghostty:render-rows state) (rows mode))))
+    (when (or (null (packed-columns mode))
+              (/= tracking (mouse-tracking mode))
+              (not (equal cursor (last-cursor mode)))
+              (member dirty '(:partial :full)))
+      (let ((ys (when (partial-frame-p mode dirty columns rows)
+                  (rows-for-frame mode cursor rows))))
+        (if (consp ys)
+            (pack-rows mode ys)
+            (pack-viewport mode)))
+      (put-u16 (frame-octets mode) 12 tracking)
+      (note-screen-title mode)
+      (setf (mouse-tracking mode) tracking
+            (last-cursor mode) cursor)
+      (values t dirty))))
+
 (defun publish-frame (mode)
-  "Send a frame when the cells, cursor or mouse tracking mode change.
-A cursor move does not dirty any row, so the cursor is compared with the last
-frame. A key repeat changes one row. That row is sent by itself once the page
-has the rest of the grid. A mode change can occur without any visible output."
-  (let ((dirty nil)
-        (changed nil))
-    (bt:with-lock-held ((lock mode))
-      (when (and (running-p mode) (page-ready-p mode) (screen mode))
-        (setf dirty (cl-libghostty:render-state-update (render-state mode) (screen mode)))
-        (let* ((cursor (viewport-cursor (render-state mode)))
-               (tracking (cl-libghostty:mouse-tracking-mode (screen mode)))
-               (columns (or (cl-libghostty:render-columns (render-state mode))
-                            (columns mode)))
-               (rows (or (cl-libghostty:render-rows (render-state mode))
-                         (rows mode))))
-          (when (or (null (packed-columns mode))
-                    (/= tracking (mouse-tracking mode))
-                    (not (equal cursor (last-cursor mode)))
-                    (member dirty '(:partial :full)))
-            (let ((ys (when (partial-frame-p mode dirty columns rows)
-                        (rows-for-frame mode cursor rows))))
-              (if (consp ys)
-                  (pack-rows mode ys)
-                  (pack-viewport mode)))
-            ;; Both full and partial frames reserve bytes 12-13 for mouse tracking.
-            (put-u16 (frame-octets mode) 12 tracking)
-            (note-screen-title mode)
-            (setf changed t
-                  (mouse-tracking mode) tracking
-                  (last-cursor mode) cursor)))))
+  "Send a changed viewport without holding the terminal lock during delivery."
+  (multiple-value-bind (changed dirty)
+      (bt:with-lock-held ((lock mode))
+        (when (and (running-p mode) (page-ready-p mode) (screen mode))
+          (if-let ((copy (active-copy-mode mode)))
+            (pack-copy-frame mode copy)
+            (pack-live-frame mode))))
     (when changed
       (let ((sent (send-viewport mode)))
         (bt:with-lock-held ((lock mode))
@@ -1821,6 +1953,8 @@ has the rest of the grid. A mode change can occur without any visible output."
 
 (defun stop-vt (mode)
   "Stop MODE's frame thread, shell, and emulator."
+  (when (active-copy-mode mode)
+    (disable-modes* 'terminal-copy-mode (buffer mode)))
   (bt:with-lock-held ((lock mode))
     (setf (running-p mode) nil)
     (when (frame-cond mode)
@@ -1972,17 +2106,197 @@ has the rest of the grid. A mode change can occur without any visible output."
                               (or (font-size-default mode) *default-font-size*)
                               *default-font-size*))))
 
+(defun terminal-copy-bindings ()
+  "Return the bindings for `terminal-copy-mode'."
+  (list
+   "left" 'copy-cursor-left
+   "right" 'copy-cursor-right
+   "up" 'copy-cursor-up
+   "down" 'copy-cursor-down
+   "home" 'copy-cursor-home
+   "end" 'copy-cursor-end
+   "pageup" 'copy-page-up
+   "pagedown" 'copy-page-down
+   "C-home" 'copy-first-row
+   "C-end" 'copy-last-row
+   "shift-left" 'select-left
+   "shift-right" 'select-right
+   "shift-up" 'select-up
+   "shift-down" 'select-down
+   "shift-home" 'select-to-line-beginning
+   "shift-end" 'select-to-line-end
+   "C-shift-home" 'select-to-first-row
+   "C-shift-end" 'select-to-last-row
+   "shift-pageup" 'select-page-up
+   "shift-pagedown" 'select-page-down
+   "space" 'toggle-copy-mark
+   "return" 'copy-marked-text
+   "C-c" 'copy-marked-text
+   "C-shift-c" 'copy-marked-text
+   "escape" 'cancel-copy
+   "h" 'copy-cursor-left
+   "l" 'copy-cursor-right
+   "k" 'copy-cursor-up
+   "j" 'copy-cursor-down
+   "0" 'copy-cursor-home
+   "$" 'copy-cursor-end
+   "g" 'copy-first-row
+   "G" 'copy-last-row
+   "v" 'toggle-copy-mark
+   "y" 'copy-marked-text
+   "q" 'cancel-copy
+   "C-b" 'copy-cursor-left
+   "C-f" 'copy-cursor-right
+   "C-p" 'copy-cursor-up
+   "C-n" 'copy-cursor-down
+   "C-a" 'copy-cursor-home
+   "C-e" 'copy-cursor-end
+   "M-b" 'copy-backward-word
+   "M-f" 'copy-forward-word
+   "M-v" 'copy-page-up
+   "C-v" 'copy-page-down
+   "M-<" 'copy-first-row
+   "M->" 'copy-scrollback-end
+   "C-space" 'toggle-copy-mark
+   "C-@" 'toggle-copy-mark
+   "M-w" 'copy-marked-text
+   "C-g" 'cancel-copy))
+
+(define-mode terminal-copy-mode ()
+  "Select and copy terminal text with the keyboard.
+C-Shift-x toggles this mode in a `terminal-mode' buffer. The program keeps
+running while you browse its output. Move with arrows or h/j/k/l, Home,
+End, Page Up and Page Down. g and G jump to the first and last rows.
+Space or v toggles the mark. Shift with an arrow key starts a selection.
+Enter or y copies the selection, or the current row without a mark.
+Escape or q cancels. Copying and cancelling both return to the live terminal.
+
+Emacs bindings: C-b/C-f move by character, M-b/M-f by word, C-p/C-n by row,
+C-a/C-e to line ends, M-v/C-v by page, and M-</M-> to the start and end of
+scrollback. C-Space toggles the mark, M-w copies, C-g cancels."
+  ((keyscheme-map
+    ;; nkeymaps checks every mode's direct bindings before any inherited ones.
+    (define-keyscheme-map "terminal-copy-mode" ()
+      keyscheme:default (terminal-copy-bindings)
+      keyscheme:cua
+      (append (terminal-copy-bindings)
+              (list "C-left" 'copy-backward-word
+                    "C-right" 'copy-forward-word))
+      keyscheme:emacs (terminal-copy-bindings)
+      keyscheme:vi-normal
+      (append (terminal-copy-bindings)
+              (list "b" 'copy-backward-word
+                    "e" 'copy-forward-word))
+      keyscheme:vi-insert (terminal-copy-bindings)))
+   (copy-cursor 0 :export nil :documentation "Cell counted from the top of scrollback.")
+   (copy-anchor nil :type (or null integer) :export nil
+                :documentation "Marked cell in the same coordinates as `copy-cursor'.")
+   (copy-top 0 :export nil :documentation "First visible scrollback row.")
+   (copy-dirty-p nil :type boolean :export nil :documentation "Redraw the keyboard selection.")))
+
+(defmethod enable :around ((copy terminal-copy-mode) &key)
+  (let ((mode (find-mode (buffer copy) 'terminal-mode)))
+    (when (and mode (screen mode))
+      (call-next-method))))
+
+(defmethod enable ((copy terminal-copy-mode) &key)
+  (let* ((buffer (buffer copy))
+         (mode (find-mode buffer 'terminal-mode)))
+    (bt:with-lock-held ((lock mode))
+      (reset-copy-cursor mode copy)
+      (setf (active-copy-mode mode) copy))
+    (setf (forward-input-events-p buffer) nil)))
+
+(defmacro with-copy-screen ((mode copy) &body body)
+  "Lock COPY's terminal as MODE if the command still belongs to the active selection."
+  `(when-let ((,mode (find-mode (buffer ,copy) 'terminal-mode)))
+     (bt:with-lock-held ((lock ,mode))
+       (when (eq ,copy (active-copy-mode ,mode))
+         ,@body))))
+
+(defmethod disable ((copy terminal-copy-mode) &key)
+  (with-copy-screen (mode copy)
+    (setf (active-copy-mode mode) nil
+          (copy-anchor copy) nil
+          (forward-input-events-p (buffer copy)) (keys-to-terminal-p mode)
+          (packed-columns mode) nil)
+    (cl-libghostty:scroll-to-bottom (screen mode))
+    (request-frame mode)))
+
+(define-command cancel-copy ((copy terminal-copy-mode))
+  "Return to the live terminal without copying."
+  (disable-modes* 'terminal-copy-mode (buffer copy)))
+
+(define-command copy-marked-text ((copy terminal-copy-mode))
+  "Copy the selection or current row to the system clipboard and resume the terminal."
+  (let ((text (unwind-protect
+                  (with-copy-screen (mode copy)
+                    (marked-text mode copy))
+                (disable-modes* 'terminal-copy-mode (buffer copy)))))
+    (when (plusp (length text))
+      (copy-to-clipboard text))))
+
+(define-command toggle-copy-mark ((copy terminal-copy-mode))
+  "Set or clear the mark at the terminal copy cursor."
+  (with-copy-screen (mode copy)
+    (setf (copy-anchor copy) (unless (copy-anchor copy) (copy-cursor copy))
+          (copy-dirty-p copy) t)
+    (request-frame mode)))
+
+(defmacro define-copy-motion (name selection-name direction &rest position)
+  "Define a copy motion and optionally its selection command.
+POSITION gives the arguments to `move-copy-cursor' in terms of MODE, ROW and COLUMN."
+  `(progn
+     (define-command ,name ((copy terminal-copy-mode) &key select-p)
+       ,(format nil "Move the terminal copy cursor ~a." direction)
+       (with-copy-screen (mode copy)
+         (when (and select-p (not (copy-anchor copy)))
+           (setf (copy-anchor copy) (copy-cursor copy)))
+         (multiple-value-bind (row column) (floor (copy-cursor copy) (columns mode))
+           (declare (ignorable row column))
+           (move-copy-cursor mode copy ,@position))))
+     ,@(when selection-name
+         `((define-command ,selection-name ((copy terminal-copy-mode))
+             ,(format nil "Extend the terminal selection ~a." direction)
+             (,name copy :select-p t))))))
+
+(define-copy-motion copy-cursor-left select-left "one cell left" row (1- column))
+(define-copy-motion copy-cursor-right select-right "one cell right" row (1+ column))
+(define-copy-motion copy-cursor-up select-up "one row up" (1- row) column)
+(define-copy-motion copy-cursor-down select-down "one row down" (1+ row) column)
+(define-copy-motion copy-cursor-home select-to-line-beginning "to the first column" row 0)
+(define-copy-motion copy-cursor-end select-to-line-end "to the last nonblank cell" row :end)
+(define-copy-motion copy-page-up select-page-up "one page up"
+  (- row (rows mode)) column :page-p t)
+(define-copy-motion copy-page-down select-page-down "one page down"
+  (+ row (rows mode)) column :page-p t)
+(define-copy-motion copy-first-row select-to-first-row "to the first row" 0 0)
+(define-copy-motion copy-last-row select-to-last-row "to the last row" :last 0)
+(define-copy-motion copy-scrollback-end nil "to the end of scrollback" :last :end)
+
+(define-command copy-backward-word ((copy terminal-copy-mode))
+  "Move the terminal copy cursor backward to the beginning of a word."
+  (with-copy-screen (mode copy)
+    (move-copy-word mode copy -1)))
+
+(define-command copy-forward-word ((copy terminal-copy-mode))
+  "Move the terminal copy cursor forward to the end of a word."
+  (with-copy-screen (mode copy)
+    (move-copy-word mode copy 1)))
+
 (define-command copy (buffer)
   "Copy the terminal selection in BUFFER to the system clipboard."
-  (ps-eval :async t :buffer buffer
-    (when (ps:@ window nyxt-vt)
-      (ps:chain window nyxt-vt (copy)))))
+  (if-let ((copy (find-mode buffer 'terminal-copy-mode)))
+    (copy-marked-text copy)
+    (ps-eval :async t :buffer buffer
+      (when (ps:@ window nyxt-vt)
+        (ps:chain window nyxt-vt (copy))))))
 
 (define-command paste (buffer)
   "Paste the clipboard into BUFFER's terminal."
   (let ((mode (find-mode buffer 'terminal-mode))
         (text (clipboard-text)))
-    (when (and mode (pty mode) (stringp text) (plusp (length text)))
+    (when (and mode (not (active-copy-mode mode)) (pty mode) (stringp text) (plusp (length text)))
       (terminal:enqueue-input
        (pty mode)
        (cl-libghostty:paste-encode
@@ -1993,6 +2307,7 @@ has the rest of the grid. A mode change can occur without any visible output."
   (let ((mode (find-mode buffer 'terminal-mode)))
     (if mode
         (let ((to-terminal (not (keys-to-terminal-p mode))))
+          (disable-modes* 'terminal-copy-mode buffer)
           (setf (keys-to-terminal-p mode) to-terminal
                 (forward-input-events-p buffer) to-terminal)
           (when to-terminal
