@@ -1,0 +1,66 @@
+name: Flake update
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag to package, such as 5.3.3
+        required: true
+
+permissions:
+  contents: write
+  pull-requests: write
+
+concurrency:
+  group: flake-update
+  cancel-in-progress: false
+
+jobs:
+  update:
+    runs-on: ubuntu-24.04
+    env:
+      TAG: ${{ github.event.release.tag_name || inputs.tag }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: cachix/install-nix-action@v31
+
+      - name: Stop unless the tag is the latest release
+        id: latest
+        run: |
+          latest=$(gh api "repos/${GITHUB_REPOSITORY}/releases/latest" --jq .tag_name)
+          if [ "$latest" = "$TAG" ]; then
+            echo "current=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "$TAG is not the latest release ($latest), skipping"
+            echo "current=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Update version and hashes from the release
+        if: steps.latest.outputs.current == 'true'
+        run: |
+          digest() {
+            gh api "repos/${GITHUB_REPOSITORY}/releases/tags/${TAG}" \
+              --jq ".assets[] | select(.name == \"$1\") | .digest" | sed 's/^sha256://'
+          }
+          linux=$(digest "Nyxt-${TAG}-x86_64.AppImage")
+          darwin=$(digest "Nyxt-${TAG}-macOS-arm64.app.tar.gz")
+          test -n "$linux" && test -n "$darwin"
+          sed -i "s/version = \"[^\"]*\";/version = \"${TAG}\";/" flake.nix
+          sed -i "/x86_64.AppImage\"/{n;s/sha256 = \"[0-9a-f]*\"/sha256 = \"${linux}\"/}" flake.nix
+          sed -i "/macOS-arm64.app.tar.gz\"/{n;s/sha256 = \"[0-9a-f]*\"/sha256 = \"${darwin}\"/}" flake.nix
+
+      - name: Build the Linux package
+        if: steps.latest.outputs.current == 'true'
+        run: nix build --no-link .#default
+
+      - uses: peter-evans/create-pull-request@v7
+        if: steps.latest.outputs.current == 'true'
+        with:
+          branch: flake-update
+          commit-message: "chore: bump nyxt flake to ${{ env.TAG }}"
+          title: "chore: bump nyxt flake to ${{ env.TAG }}"
+          body: Bumps the version and release hashes in flake.nix. The Linux package built in CI.
