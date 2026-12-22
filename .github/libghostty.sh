@@ -51,6 +51,9 @@ fi
 # directory, and a Nyxt version tag makes that check panic.
 work=${LIBGHOSTTY_WORK:-${TMPDIR:-/tmp}/nyxt-libghostty-src}
 mkdir -p "$work" "$prefix"
+# macOS TMPDIR is a symlink to /private. Zig then builds a relative path
+# that cannot find the helper it just compiled.
+work=$(CDPATH= cd -- "$work" && pwd -P)
 
 sha256_file() {
     if command -v sha256sum >/dev/null 2>&1; then
