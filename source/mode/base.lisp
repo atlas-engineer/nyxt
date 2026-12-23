@@ -39,13 +39,13 @@ This mode is a good candidate to be passed to `make-buffer'."
        "f10" 'toggle-toolbars
        "C-Y" 'nyxt/mode/download:list-downloads
        "C-space" 'execute-command
-       "C-P b" 'nyxt/mode/buffer-listing:add-buffer-listing-panel
-       "C-P h" 'nyxt/mode/history:add-history-panel
-       "C-P H" 'nyxt/mode/history:add-buffer-history-panel
-       "C-P m" 'nyxt/mode/bookmark:add-bookmark-panel
-       "C-P p" 'nyxt/mode/minimap:add-minimap-panel
-       "C-P o" 'nyxt/mode/document:add-outline-panel
-       "C-P a" 'nyxt/mode/annotate:add-annotation-panel)
+       "C-P b" 'nyxt/mode/buffer-listing:toggle-buffer-listing-panel
+       "C-P h" 'nyxt/mode/history:toggle-history-panel
+       "C-P H" 'nyxt/mode/history:toggle-buffer-history-panel
+       "C-P m" 'nyxt/mode/bookmark:toggle-bookmark-panel
+       "C-P p" 'nyxt/mode/minimap:toggle-minimap-panel
+       "C-P o" 'nyxt/mode/document:toggle-outline-panel
+       "C-P a" 'nyxt/mode/annotate:toggle-annotation-panel)
       keyscheme:cua
       (list
        "f5" 'reload-current-buffer
@@ -85,13 +85,13 @@ This mode is a good candidate to be passed to `make-buffer'."
        "S-}" 'switch-buffer-next
        "S-M-left" 'switch-buffer-previous
        "S-M-right" 'switch-buffer-next
-       "S-P b" 'nyxt/mode/buffer-listing:add-buffer-listing-panel
-       "S-P h" 'nyxt/mode/history:add-history-panel
-       "S-P H" 'nyxt/mode/history:add-buffer-history-panel
-       "S-P m" 'nyxt/mode/bookmark:add-bookmark-panel
-       "S-P p" 'nyxt/mode/minimap:add-minimap-panel
-       "S-P o" 'nyxt/mode/document:add-outline-panel
-       "S-P a" 'nyxt/mode/annotate:add-annotation-panel)
+       "S-P b" 'nyxt/mode/buffer-listing:toggle-buffer-listing-panel
+       "S-P h" 'nyxt/mode/history:toggle-history-panel
+       "S-P H" 'nyxt/mode/history:toggle-buffer-history-panel
+       "S-P m" 'nyxt/mode/bookmark:toggle-bookmark-panel
+       "S-P p" 'nyxt/mode/minimap:toggle-minimap-panel
+       "S-P o" 'nyxt/mode/document:toggle-outline-panel
+       "S-P a" 'nyxt/mode/annotate:toggle-annotation-panel)
       keyscheme:emacs
       (list
        "C-x left" 'switch-buffer-previous
@@ -124,13 +124,13 @@ This mode is a good candidate to be passed to `make-buffer'."
        "C-x 5 1" 'delete-window
        "C-x C-f" 'nyxt/mode/file-manager:open-file
        "M-x" 'execute-command
-       "C-x 4 b" 'nyxt/mode/buffer-listing:add-buffer-listing-panel
-       "C-x 4 h" 'nyxt/mode/history:add-history-panel
-       "C-x 4 H" 'nyxt/mode/history:add-buffer-history-panel
-       "C-x 4 m" 'nyxt/mode/bookmark:add-bookmark-panel
-       "C-x 4 p" 'nyxt/mode/minimap:add-minimap-panel
-       "C-x 4 o" 'nyxt/mode/document:add-outline-panel
-       "C-x 4 a" 'nyxt/mode/annotate:add-annotation-panel
+       "C-x 4 b" 'nyxt/mode/buffer-listing:toggle-buffer-listing-panel
+       "C-x 4 h" 'nyxt/mode/history:toggle-history-panel
+       "C-x 4 H" 'nyxt/mode/history:toggle-buffer-history-panel
+       "C-x 4 m" 'nyxt/mode/bookmark:toggle-bookmark-panel
+       "C-x 4 p" 'nyxt/mode/minimap:toggle-minimap-panel
+       "C-x 4 o" 'nyxt/mode/document:toggle-outline-panel
+       "C-x 4 a" 'nyxt/mode/annotate:toggle-annotation-panel
        "M-1" 'nyxt/mode/repeat:repeat-key
        "M-2" 'nyxt/mode/repeat:repeat-key
        "M-3" 'nyxt/mode/repeat:repeat-key
@@ -162,13 +162,13 @@ This mode is a good candidate to be passed to `make-buffer'."
        "y u" 'copy-url
        "y t" 'copy-title
        ":" 'execute-command
-       "g p b" 'nyxt/mode/buffer-listing:add-buffer-listing-panel
-       "g p h" 'nyxt/mode/history:add-history-panel
-       "g p H" 'nyxt/mode/history:add-buffer-history-panel
-       "g p m" 'nyxt/mode/bookmark:add-bookmark-panel
-       "g p p" 'nyxt/mode/minimap:add-minimap-panel
-       "g p o" 'nyxt/mode/document:add-outline-panel
-       "g p a" 'nyxt/mode/annotate:add-annotation-panel
+       "g p b" 'nyxt/mode/buffer-listing:toggle-buffer-listing-panel
+       "g p h" 'nyxt/mode/history:toggle-history-panel
+       "g p H" 'nyxt/mode/history:toggle-buffer-history-panel
+       "g p m" 'nyxt/mode/bookmark:toggle-bookmark-panel
+       "g p p" 'nyxt/mode/minimap:toggle-minimap-panel
+       "g p o" 'nyxt/mode/document:toggle-outline-panel
+       "g p a" 'nyxt/mode/annotate:toggle-annotation-panel
        "1" 'nyxt/mode/repeat:repeat-key
        "2" 'nyxt/mode/repeat:repeat-key
        "3" 'nyxt/mode/repeat:repeat-key
@@ -181,11 +181,11 @@ This mode is a good candidate to be passed to `make-buffer'."
        "Z Z" 'quit)
       keyscheme:vi-insert
       (list
-       "C-P b" 'nyxt/mode/buffer-listing:add-buffer-listing-panel
-       "C-P h" 'nyxt/mode/history:add-history-panel
-       "C-P H" 'nyxt/mode/history:add-buffer-history-panel
-       "C-P m" 'nyxt/mode/bookmark:add-bookmark-panel
-       "C-P p" 'nyxt/mode/minimap:add-minimap-panel
-       "C-P o" 'nyxt/mode/document:add-outline-panel
-       "C-P a" 'nyxt/mode/annotate:add-annotation-panel))))
+       "C-P b" 'nyxt/mode/buffer-listing:toggle-buffer-listing-panel
+       "C-P h" 'nyxt/mode/history:toggle-history-panel
+       "C-P H" 'nyxt/mode/history:toggle-buffer-history-panel
+       "C-P m" 'nyxt/mode/bookmark:toggle-bookmark-panel
+       "C-P p" 'nyxt/mode/minimap:toggle-minimap-panel
+       "C-P o" 'nyxt/mode/document:toggle-outline-panel
+       "C-P a" 'nyxt/mode/annotate:toggle-annotation-panel))))
   (:toggler-command-p nil))

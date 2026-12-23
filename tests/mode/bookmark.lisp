@@ -102,7 +102,7 @@
     (assert-true (search "href=\"https://example.com/a\"" page-html))
     (assert-false (search "open-bookmark" page-html))
     (assert-true (search "edit" panel-html))
-    (assert-true (fboundp 'nyxt/mode/bookmark:add-bookmark-panel))))
+    (assert-true (fboundp 'nyxt/mode/bookmark:toggle-bookmark-panel))))
 
 (define-test list-bookmarks-drops-its-handler-when-the-buffer-is-deleted ()
   (let* ((*browser* (make-instance 'browser))

@@ -87,7 +87,7 @@
       (assert-false (search "open-annotation" page-html))
       (assert-false (search "annotation-group current" page-html))
       (assert-true (search "edit-annotation" panel-html)))
-    (assert-true (fboundp 'nyxt/mode/annotate:add-annotation-panel))
+    (assert-true (fboundp 'nyxt/mode/annotate:toggle-annotation-panel))
     (assert-true (subtypep 'nyxt/mode/annotate:annotation-panel 'panel-buffer))))
 
 (define-test annotation-panel-marks-the-current-url ()
