@@ -3,7 +3,7 @@
 
 (in-package :nyxt/mode/document)
 
-(define-buffer-panel outline-panel (:title "Outline" :reuse-p t)
+(define-buffer-panel outline-panel (:title "Outline")
   "Panel that lists the headings of the page.
 The headings are the ones `jump-to-heading' offers. Choosing one scrolls the
 page to it. The heading at the top of the page is marked."

@@ -54,6 +54,26 @@
                                            (keyscheme-map (find-mode panel 'panel-mode))))))
       (nyxt::buffer-delete (id panel)))))
 
+(let ((nyxt::*panels* nil)
+      (nyxt::*command-list* nil))
+  (define-buffer-panel test-activation-panel (:reuse-p t)
+    "Panel for testing activation without a renderer."
+    (values)))
+
+(define-test toggle-panel-activation ()
+  (let* ((*browser* (make-instance 'browser))
+         (window (window-make *browser*))
+         (panel (toggle-test-activation-panel window)))
+    (assert-eq :left (side panel))
+    (assert-eq panel (toggle-test-activation-panel window t))
+    (assert-equal (list panel) (nyxt::panel-buffers window))
+    (toggle-test-activation-panel window)
+    (assert-false (nyxt::panel-buffers window))
+    (toggle-test-activation-panel window t)
+    (add-panel-buffer window (make-instance 'test-activation-panel))
+    (toggle-test-activation-panel window nil)
+    (assert-false (nyxt::panel-buffers window))))
+
 (define-test status-buffer-tabs-toggle ()
   (labels ((html-id-p (html id)
              (or (search (format nil "id=~a" id) html)

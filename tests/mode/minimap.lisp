@@ -3,8 +3,8 @@
 
 (in-package :nyxt/tests)
 
-(define-test add-minimap-panel-command ()
-  (assert-true (fboundp 'nyxt/mode/minimap:add-minimap-panel))
+(define-test toggle-minimap-panel-command ()
+  (assert-true (fboundp 'nyxt/mode/minimap:toggle-minimap-panel))
   (assert-true (subtypep 'nyxt/mode/minimap:minimap-panel 'panel-buffer)))
 
 (define-test minimap-viewport-fractions ()

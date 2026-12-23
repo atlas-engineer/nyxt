@@ -76,8 +76,8 @@
     (assert-equal 6 (nyxt/mode/document::heading-depth (second headings)))
     (assert-equal 1 (nyxt/mode/document::heading-depth nil))))
 
-(define-test add-outline-panel-command ()
-  (assert-true (fboundp 'nyxt/mode/document:add-outline-panel))
+(define-test toggle-outline-panel-command ()
+  (assert-true (fboundp 'nyxt/mode/document:toggle-outline-panel))
   (assert-true (subtypep 'nyxt/mode/document:outline-panel 'panel-buffer)))
 
 (define-test toggle-document-mode ()

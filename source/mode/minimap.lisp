@@ -5,7 +5,7 @@
   (:documentation "Package for the page minimap panel."))
 (in-package :nyxt/mode/minimap)
 
-(define-buffer-panel minimap-panel (:title "Minimap" :width 200 :reuse-p t)
+(define-buffer-panel minimap-panel (:title "Minimap" :width 200)
   "Panel that shows a minimap of the page.
 The picture is the page's `document-snapshot'. Scrolling moves the mark. It
 does not take a new snapshot while scrolling. Once the page is still, a new
