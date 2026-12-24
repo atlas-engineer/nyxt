@@ -57,6 +57,16 @@
   (assert-eq 'nyxt/mode/annotate:toggle-annotation-panel
              (mode-keyscheme-binding 'nyxt:base-mode keyscheme:vi-insert "C-P a")))
 
+(define-test expedition-panel-bindings ()
+  (assert-eq 'nyxt/mode/expedition:toggle-expedition-panel
+             (mode-keyscheme-binding 'nyxt:base-mode keyscheme:default "C-P e"))
+  (assert-eq 'nyxt/mode/expedition:toggle-expedition-panel
+             (mode-keyscheme-binding 'nyxt:base-mode keyscheme:emacs "C-x 4 e"))
+  (assert-eq 'nyxt/mode/expedition:toggle-expedition-panel
+             (mode-keyscheme-binding 'nyxt:base-mode keyscheme:vi-normal "g p e"))
+  (assert-eq 'nyxt/mode/expedition:toggle-expedition-panel
+             (mode-keyscheme-binding 'nyxt:base-mode keyscheme:vi-insert "C-P e")))
+
 (define-test cua-macos-keybindings ()
   (assert-eq 'make-buffer-focus
              (mode-keyscheme-binding 'nyxt:base-mode keyscheme:cua "C-t"))

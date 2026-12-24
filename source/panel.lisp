@@ -95,17 +95,22 @@ A page loaded in the panel does not replace it."
   (apply-panel-geometry panel)
   panel)
 
+(export-always 'buffer-beside-panel)
+(-> buffer-beside-panel ((maybe buffer)) (maybe buffer))
+(defun buffer-beside-panel (panel)
+  "Return the live main buffer in PANEL's window, or NIL if there is none."
+  (when-let* ((window (and (panel-buffer-p panel) (window panel)))
+              (main-buffer (buffer window)))
+    (unless (or (panel-buffer-p main-buffer) (dead-buffer-p main-buffer))
+      main-buffer)))
+
 (export-always 'open-url-from-panel)
 (-> open-url-from-panel (panel-buffer t) t)
 (defun open-url-from-panel (panel url)
-  "Load URL in the page beside PANEL and focus that page."
-  (when-let* ((window (window panel))
-              (page (buffer window)))
-    (unless (or (eq page panel)
-                (panel-buffer-p page)
-                (dead-buffer-p page))
-      (ffi-buffer-load page (url url))
-      (ffi-focus-buffer page)))
+  "Load URL in the main buffer beside PANEL and focus it."
+  (when-let ((main-buffer (buffer-beside-panel panel)))
+    (ffi-buffer-load main-buffer (url url))
+    (ffi-focus-buffer main-buffer))
   nil)
 
 (defvar *panels* '()
