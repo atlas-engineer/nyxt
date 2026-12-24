@@ -62,11 +62,6 @@ nyxt: $(lisp_files) ocicl-install
 .PHONY: all
 all: nyxt
 
-.PHONY: doc
-doc: ocicl-install
-	$(lisp_eval) '(asdf:load-system :nyxt)' \
-		--eval '(asdf:load-system :nyxt/documentation)' $(lisp_quit)
-
 .PHONY: check
 check: ocicl-install
 	$(lisp_eval) '(asdf:test-system :nyxt)'

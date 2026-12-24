@@ -29,9 +29,6 @@ package-lock.json
 *.xcf
 *.png
 
-# Generated documentation
-manual.html
-
 # Ignore etags/ctags
 TAGS
 

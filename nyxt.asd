@@ -185,8 +185,6 @@
                  (:file "no-image")
                  (:file "user-script"))))
   :in-order-to ((test-op (test-op "nyxt/tests")
-                         ;; Dumping the manual may catch errors.
-                         (compile-op "nyxt/documentation")
                          ;; Subsystems:
                          (test-op "nyxt/analysis")
                          (test-op "nyxt/terminal")
@@ -274,13 +272,6 @@
                         (benchmark:run-package-benchmarks :package :nyxt/benchmarks
                                                           :verbose t)))")))
 
-(defsystem "nyxt/documentation"
-  :depends-on (nyxt)
-  :perform (compile-op (o c)
-                       (with-open-file (out "manual.html" :direction :output :if-exists :supersede)
-                         (write-string (symbol-call :nyxt :manual-html) out)
-                         (format *error-output* "Manual dumped to ~s.~&" "manual.html"))))
-
 (defsystem "nyxt/gtk"
   :defsystem-depends-on ("nasdf")
   :class :nasdf-system
@@ -289,8 +280,6 @@
   :components ((:file "renderer/gtk"))
   :in-order-to ((test-op (test-op "nyxt/gtk/tests")
                          (test-op "nyxt/tests")
-                         ;; Dumping the manual may catch errors.
-                         (compile-op "nyxt/documentation")
                          ;; Subsystems:
                          (test-op "nyxt/analysis")
                          (test-op "nyxt/terminal")
