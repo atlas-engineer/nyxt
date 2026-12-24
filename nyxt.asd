@@ -160,7 +160,7 @@
                (:file "manual" :depends-on ("configuration-commands"))
                (:module "Modes"
                 :pathname "mode"
-                :depends-on ("Core modes")
+                :depends-on ("Core modes" "describe")
                 :components
                 ((:file "annotate")
                  (:file "authenticator")
@@ -170,6 +170,7 @@
                  (:file "cruise-control" :depends-on ("repeat"))
                  (:file "emacs")
                  (:file "expedition")
+                 (:file "hotkeys")
                  (:file "no-sound")
                  (:file "password")
                  (:file "migrate" :depends-on ("bookmark"))
@@ -231,6 +232,7 @@
                  (:file "hint-prompt-buffer")
                  (:file "hint")
                  (:file "history")
+                 (:file "hotkeys")
                  (:file "input-edit")
                  (:file "keyscheme")
                  (:file "message")

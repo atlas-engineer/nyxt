@@ -46,7 +46,8 @@ This mode is a good candidate to be passed to `make-buffer'."
        "C-P p" 'nyxt/mode/minimap:toggle-minimap-panel
        "C-P o" 'nyxt/mode/document:toggle-outline-panel
        "C-P a" 'nyxt/mode/annotate:toggle-annotation-panel
-       "C-P e" 'nyxt/mode/expedition:toggle-expedition-panel)
+       "C-P e" 'nyxt/mode/expedition:toggle-expedition-panel
+       "C-P k" 'nyxt/mode/hotkeys:toggle-hotkeys-panel)
       keyscheme:cua
       (list
        "f5" 'reload-current-buffer
@@ -93,7 +94,8 @@ This mode is a good candidate to be passed to `make-buffer'."
        "S-P p" 'nyxt/mode/minimap:toggle-minimap-panel
        "S-P o" 'nyxt/mode/document:toggle-outline-panel
        "S-P a" 'nyxt/mode/annotate:toggle-annotation-panel
-       "S-P e" 'nyxt/mode/expedition:toggle-expedition-panel)
+       "S-P e" 'nyxt/mode/expedition:toggle-expedition-panel
+       "S-P k" 'nyxt/mode/hotkeys:toggle-hotkeys-panel)
       keyscheme:emacs
       (list
        "C-x left" 'switch-buffer-previous
@@ -134,6 +136,7 @@ This mode is a good candidate to be passed to `make-buffer'."
        "C-x 4 o" 'nyxt/mode/document:toggle-outline-panel
        "C-x 4 a" 'nyxt/mode/annotate:toggle-annotation-panel
        "C-x 4 e" 'nyxt/mode/expedition:toggle-expedition-panel
+       "C-x 4 k" 'nyxt/mode/hotkeys:toggle-hotkeys-panel
        "M-1" 'nyxt/mode/repeat:repeat-key
        "M-2" 'nyxt/mode/repeat:repeat-key
        "M-3" 'nyxt/mode/repeat:repeat-key
@@ -173,6 +176,7 @@ This mode is a good candidate to be passed to `make-buffer'."
        "g p o" 'nyxt/mode/document:toggle-outline-panel
        "g p a" 'nyxt/mode/annotate:toggle-annotation-panel
        "g p e" 'nyxt/mode/expedition:toggle-expedition-panel
+       "g p k" 'nyxt/mode/hotkeys:toggle-hotkeys-panel
        "1" 'nyxt/mode/repeat:repeat-key
        "2" 'nyxt/mode/repeat:repeat-key
        "3" 'nyxt/mode/repeat:repeat-key
@@ -192,5 +196,6 @@ This mode is a good candidate to be passed to `make-buffer'."
        "C-P p" 'nyxt/mode/minimap:toggle-minimap-panel
        "C-P o" 'nyxt/mode/document:toggle-outline-panel
        "C-P a" 'nyxt/mode/annotate:toggle-annotation-panel
-       "C-P e" 'nyxt/mode/expedition:toggle-expedition-panel))))
+       "C-P e" 'nyxt/mode/expedition:toggle-expedition-panel
+       "C-P k" 'nyxt/mode/hotkeys:toggle-hotkeys-panel))))
   (:toggler-command-p nil))

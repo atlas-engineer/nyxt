@@ -1363,6 +1363,7 @@ URL and DETAIL receive an item. DETAIL returns the second line, or NIL."
   (when mode
     (describe-class :class mode)))
 
+(export-always 'pretty-keyspec)
 (-> pretty-keyspec (string string) (values string &optional))
 (defun pretty-keyspec (keyspec print-style)
   "Return KEYSPEC written in PRINT-STYLE.
@@ -1380,6 +1381,7 @@ Any other style keeps the keyspec."
           keyspec))))
       keyspec))
 
+(export-always 'keymap-section-title)
 (-> keymap-section-title (string string) (values string &optional))
 (defun keymap-section-title (name scheme-name)
   "Return a short heading for keymap NAME.
@@ -1407,6 +1409,7 @@ Any other style keeps the keyspec."
         (format nil "~@(~a~)~{ ~a~}" (first words) (rest words))
         name)))
 
+(export-always 'binding-symbol)
 (-> binding-symbol (t) (values (or symbol null) &optional))
 (defun binding-symbol (bound-value)
   "Return the symbol BOUND-VALUE names."
@@ -1414,6 +1417,7 @@ Any other style keeps the keyspec."
     (command (name bound-value))
     (symbol bound-value)))
 
+(export-always 'binding-label)
 (-> binding-label (t) (values string &optional))
 (defun binding-label (bound-value)
   "Return the name to show for BOUND-VALUE."
@@ -1435,6 +1439,170 @@ Any other style keeps the keyspec."
   (when-let ((symbol (binding-symbol bound-value)))
     (nyxt-url 'describe-function :fn symbol)))
 
+(-> binding-pairs (keymaps:keymap) list)
+(defun binding-pairs (keymap)
+  "Return KEYMAP's bindings as (KEYSPEC . VALUE) pairs, sorted by command."
+  (sort (alex:hash-table-alist (keymaps:keymap-with-parents->map keymap))
+        #'string<
+        :key (lambda (pair)
+               (format nil "~a ~a"
+                       (binding-label (cdr pair))
+                       (car pair)))))
+
+(-> buffer-binding-groups (buffer &key (:exclude list)) list)
+(defun buffer-binding-groups (buffer &key exclude)
+  "Return (TITLE PAIRS) for every keymap of BUFFER that has bindings.
+EXCLUDE is a list of command symbols to leave out."
+  (let ((print-style (keymaps:name (keyscheme buffer))))
+    (loop for keymap in (current-keymaps buffer)
+          for pairs = (remove-if (lambda (pair)
+                                   (member (binding-symbol (cdr pair)) exclude))
+                                 (binding-pairs keymap))
+          when pairs
+            collect (list (keymap-section-title
+                           (or (keymaps:name keymap) "")
+                           print-style)
+                          pairs))))
+
+(export-always 'bindings-style)
+(defun bindings-style ()
+  "Return the stylesheet for a bindings table."
+  (spinneret:with-html-string
+    (:nstyle
+      '("table.bindings"
+        :width "100%"
+        :margin "0"
+        :border "none"
+        :border-collapse "separate"
+        :border-spacing "0"
+        :table-layout "fixed")
+      '("table.bindings col.command"
+        :width "26%")
+      '("table.bindings col.shortcut"
+        :width "22%")
+      `("table.bindings th, table.bindings td"
+        :border "none"
+        :border-radius "0"
+        :background-color "transparent"
+        :color ,theme:on-background-color
+        :font-size "17px"
+        :font-weight "400"
+        :line-height "24px"
+        :text-align "left"
+        :vertical-align "middle"
+        :padding "0"
+        :overflow "hidden"
+        :text-overflow "ellipsis"
+        :white-space "nowrap")
+      `("table.bindings tbody td"
+        :height "44px"
+        :padding-right "17px"
+        :box-shadow ,(format nil "inset 0 -1px 0 ~a" theme:background-color-))
+      '("table.bindings tbody td:last-child"
+        :padding-right "0")
+      '("table.bindings tbody tr:last-child td"
+        :box-shadow "none")
+      '("table.bindings tbody tr:has(+ tr.group) td"
+        :box-shadow "none")
+      `("table.bindings tbody tr:not(.group):hover td"
+        :background-color ,theme:background-color-
+        :box-shadow "none")
+      '("table.bindings tbody tr:not(.group):has(+ tr:not(.group):hover) td"
+        :box-shadow "none")
+      '("table.bindings tbody tr:not(.group):hover td:first-child"
+        :border-top-left-radius "7px"
+        :border-bottom-left-radius "7px")
+      '("table.bindings tbody tr:not(.group):hover td:last-child"
+        :border-top-right-radius "7px"
+        :border-bottom-right-radius "7px")
+      `("table.bindings td.command a"
+        :display "block"
+        :overflow "hidden"
+        :text-overflow "ellipsis"
+        :white-space "nowrap"
+        :color ,theme:on-background-color
+        :text-decoration "none"
+        :opacity "1")
+      '("table.bindings td.command a:hover"
+        :opacity "1")
+      `("table.bindings td.command a:focus-visible"
+        :outline "2px solid"
+        :outline-color ,theme:action-color
+        :outline-offset "2px")
+      '("table.bindings td.shortcut"
+        :font-weight "600")
+      `("table.bindings td.detail"
+        :color ,theme:primary-color)
+      `("table.bindings tr.group th"
+        :height "auto"
+        :padding "55px 0 7px"
+        :border-radius "0"
+        :font-size "24px"
+        :font-weight "600"
+        :line-height "37px"
+        :color ,theme:on-background-color
+        :background-color "transparent"
+        :box-shadow "none"
+        :overflow "visible"
+        :white-space "normal")
+      '("table.bindings tbody tr.group:first-of-type th"
+        :padding-top "17px")
+      '("table.bindings tr:last-of-type td"
+        :border-radius "0")
+      '("table.bindings th:first-of-type, table.bindings th:last-of-type"
+        :border-radius "0"))))
+
+(export-always 'binding-row)
+(defun binding-row (keyspec bound-value print-style &key panel)
+  "Present one binding as a command, its shortcut, and its summary.
+When PANEL is a panel buffer, the command link opens its help page in the
+page beside PANEL."
+  (let* ((label (binding-label bound-value))
+         (summary (binding-summary bound-value))
+         (key (pretty-keyspec keyspec print-style))
+         (target (binding-target bound-value)))
+    (spinneret:with-html
+      (:tr
+       (:td :class "command"
+            (:a :href (if panel "#" target)
+                :title (if (str:emptyp summary) label summary)
+                :onclick (when (and panel target)
+                           (ps:ps
+                             (ps:chain event (prevent-default))
+                             (nyxt/ps:lisp-eval
+                              (:title "open-hotkey" :buffer panel)
+                              (open-url-from-panel panel target))
+                             nil))
+                label))
+       (:td :class "shortcut" key)
+       (:td :class "detail" summary)))))
+
+(export-always 'buffer-bindings-html)
+(defun buffer-bindings-html (buffer &key exclude panel)
+  "Return the bindings table for BUFFER.
+EXCLUDE is a list of command symbols to leave out.
+PANEL, when supplied, opens each command link in the page beside that panel."
+  (if (input-buffer-p buffer)
+      (let ((print-style (keymaps:name (keyscheme buffer)))
+            (groups (buffer-binding-groups buffer :exclude exclude)))
+        (spinneret:with-html-string
+          (if groups
+              (:table :class "bindings"
+                (:colgroup
+                 (:col :class "command")
+                 (:col :class "shortcut")
+                 (:col))
+                (:tbody
+                 (dolist (group groups)
+                   (:tr :class "group"
+                        (:th :colspan 3 :scope "rowgroup" (first group)))
+                   (dolist (pair (second group))
+                     (binding-row (car pair) (cdr pair) print-style
+                                  :panel panel)))))
+              (:p "This buffer has no keybindings."))))
+      (spinneret:with-html-string
+        (:p "This buffer has no keybindings."))))
+
 ;; Buffers can't be passed as argument since Nyxt URLs don't handle unreadable
 ;; objects.
 (define-internal-page describe-bindings (&key buffer-id)
@@ -1444,139 +1612,10 @@ Any other style keeps the keyspec."
                        (buffer-get (or (and (integerp buffer-id) buffer-id)
                                        (parse-buffer-id buffer-id)))
                        %buffer%)))
-    (if (input-buffer-p buffer)
-        (let ((print-style (keymaps:name (keyscheme buffer))))
-          (labels ((binding-pairs (keymap)
-                     "Return KEYMAP's bindings as (KEYSPEC . VALUE) pairs, sorted by command."
-                     (sort (alex:hash-table-alist (keymaps:keymap-with-parents->map keymap))
-                           #'string<
-                           :key (lambda (pair)
-                                  (format nil "~a ~a"
-                                          (binding-label (cdr pair))
-                                          (car pair)))))
-                   (binding-row (keyspec bound-value)
-                     "Present one binding as a command, its shortcut, and its summary."
-                     (let* ((label (binding-label bound-value))
-                            (summary (binding-summary bound-value))
-                            (key (pretty-keyspec keyspec print-style)))
-                       (spinneret:with-html
-                         (:tr
-                          (:td :class "command"
-                               (:a :href (binding-target bound-value)
-                                   :title (if (str:emptyp summary) label summary)
-                                   label))
-                          (:td :class "shortcut" key)
-                          (:td :class "detail" summary)))))
-                   (groups ()
-                     "Return (TITLE PAIRS) for every keymap that has bindings."
-                     (loop for keymap in (current-keymaps buffer)
-                           for pairs = (binding-pairs keymap)
-                           when pairs
-                             collect (list (keymap-section-title
-                                            (or (keymaps:name keymap) "")
-                                            print-style)
-                                           pairs))))
-            (spinneret:with-html-string
-              (:nstyle
-                '("table.bindings"
-                  :width "100%"
-                  :margin "0"
-                  :border "none"
-                  :border-collapse "separate"
-                  :border-spacing "0"
-                  :table-layout "fixed")
-                '("table.bindings col.command"
-                  :width "26%")
-                '("table.bindings col.shortcut"
-                  :width "22%")
-                `("table.bindings th, table.bindings td"
-                  :border "none"
-                  :border-radius "0"
-                  :background-color "transparent"
-                  :color ,theme:on-background-color
-                  :font-size "17px"
-                  :font-weight "400"
-                  :line-height "24px"
-                  :text-align "left"
-                  :vertical-align "middle"
-                  :padding "0"
-                  :overflow "hidden"
-                  :text-overflow "ellipsis"
-                  :white-space "nowrap")
-                `("table.bindings tbody td"
-                  :height "44px"
-                  :padding-right "17px"
-                  :box-shadow ,(format nil "inset 0 -1px 0 ~a" theme:background-color-))
-                '("table.bindings tbody td:last-child"
-                  :padding-right "0")
-                '("table.bindings tbody tr:last-child td"
-                  :box-shadow "none")
-                '("table.bindings tbody tr:has(+ tr.group) td"
-                  :box-shadow "none")
-                `("table.bindings tbody tr:not(.group):hover td"
-                  :background-color ,theme:background-color-
-                  :box-shadow "none")
-                '("table.bindings tbody tr:not(.group):has(+ tr:not(.group):hover) td"
-                  :box-shadow "none")
-                '("table.bindings tbody tr:not(.group):hover td:first-child"
-                  :border-top-left-radius "7px"
-                  :border-bottom-left-radius "7px")
-                '("table.bindings tbody tr:not(.group):hover td:last-child"
-                  :border-top-right-radius "7px"
-                  :border-bottom-right-radius "7px")
-                `("table.bindings td.command a"
-                  :display "block"
-                  :overflow "hidden"
-                  :text-overflow "ellipsis"
-                  :white-space "nowrap"
-                  :color ,theme:on-background-color
-                  :text-decoration "none"
-                  :opacity "1")
-                '("table.bindings td.command a:hover"
-                  :opacity "1")
-                `("table.bindings td.command a:focus-visible"
-                  :outline "2px solid"
-                  :outline-color ,theme:action-color
-                  :outline-offset "2px")
-                '("table.bindings td.shortcut"
-                  :font-weight "600")
-                `("table.bindings td.detail"
-                  :color ,theme:primary-color)
-                `("table.bindings tr.group th"
-                  :height "auto"
-                  :padding "55px 0 7px"
-                  :border-radius "0"
-                  :font-size "24px"
-                  :font-weight "600"
-                  :line-height "37px"
-                  :color ,theme:on-background-color
-                  :background-color "transparent"
-                  :box-shadow "none"
-                  :overflow "visible"
-                  :white-space "normal")
-                '("table.bindings tbody tr.group:first-of-type th"
-                  :padding-top "17px")
-                '("table.bindings tr:last-of-type td"
-                  :border-radius "0")
-                '("table.bindings th:first-of-type, table.bindings th:last-of-type"
-                  :border-radius "0"))
-              (:h1 "Bindings")
-              (if-let ((groups (groups)))
-                (:table :class "bindings"
-                  (:colgroup
-                   (:col :class "command")
-                   (:col :class "shortcut")
-                   (:col))
-                  (:tbody
-                   (dolist (group groups)
-                     (:tr :class "group"
-                          (:th :colspan 3 :scope "rowgroup" (first group)))
-                     (dolist (pair (second group))
-                       (binding-row (car pair) (cdr pair))))))
-                (:p "This buffer has no keybindings.")))))
-        (spinneret:with-html-string
-          (:h1 "Bindings")
-          (:p "This buffer has no keybindings.")))
+    (spinneret:with-html-string
+      (:raw (bindings-style))
+      (:h1 "Bindings")
+      (:raw (buffer-bindings-html buffer)))
     (spinneret:with-html-string
       (:h1 "Bindings")
       (:p (format nil "Buffer with ID ~a does not exist." buffer-id)))))

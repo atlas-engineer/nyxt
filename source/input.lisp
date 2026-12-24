@@ -3,6 +3,7 @@
 
 (in-package :nyxt)
 
+(export-always 'binding-keys)
 (-> binding-keys (sym:function-symbol &key (:buffer (maybe buffer)) (:modes list)) *)
 (defun binding-keys
     (fn &key buffer
