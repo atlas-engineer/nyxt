@@ -66,42 +66,35 @@ for which the `executable' slot is non-nil."
               instance)))
         password:*interfaces*))
 
-(defun clip-password-action (source)
+(defun clip-password-action (interface)
   (lambda-command clip-password (password-name)
     "Save password to clipboard."
-    (let ((buffer (buffer source))
-          (password-name (first password-name)))
-      (password:clip-password (password-interface buffer)
-                              :password-name password-name)
-      (echo "Password saved to clipboard for ~a seconds."
-            (password:sleep-timer (password-interface buffer))))))
+    (password:clip-password interface :password-name (first password-name))
+    (echo "Password saved to clipboard for ~a seconds."
+          (password:sleep-timer interface))))
 
-(defun clip-username-action (source)
+(defun clip-username-action (interface)
   (lambda-command clip-username (password-name)
     "Save username to clipboard."
-    (let ((buffer (buffer source))
-          (password-name (first password-name)))
-      (if (password:clip-username (password-interface buffer)
-                                  :password-name password-name)
-          (echo "Username saved to clipboard.")
-          (echo "No username found.")))))
+    (if (password:clip-username interface :password-name (first password-name))
+        (echo "Username saved to clipboard.")
+        (echo "No username found."))))
+
+(defun clip-otp-action (interface)
+  (lambda-command clip-otp (password-name)
+    "Save OTP code to clipboard."
+    (if (password:clip-otp interface :password-name (first password-name))
+        (echo "OTP code saved to clipboard for ~a seconds."
+              (password:sleep-timer interface))
+        (echo-warning "Password manager ~s does not support OTP codes."
+                      (string-downcase (class-name (class-of interface)))))))
 
 (define-class password-source (prompter:source)
   ((prompter:name "Passwords")
-   (buffer :accessor buffer :initarg :buffer)
    (password-instance :accessor password-instance :initarg :password-instance)
    (prompter:constructor
     (lambda (source)
       (password:list-passwords (password-instance source))))))
-
-(defmethod initialize-instance :after ((source password-source)
-                                       &key (actions-on-return nil actions-supplied-p)
-                                       &allow-other-keys)
-  (declare (ignore actions-on-return))
-  (unless actions-supplied-p
-    (setf (slot-value source 'prompter:actions-on-return)
-          (list (clip-password-action source)
-                (clip-username-action source)))))
 
 (defun password-debug-info (buffer)
   (when-let ((interface (password-interface buffer)))
@@ -191,36 +184,30 @@ for which the `executable' slot is non-nil."
                           :height :fit-to-prompt
                           :invisible-input-p t))))
 
+(defun prompt-for-password-entry (mode title &rest actions)
+  "Offer MODE's password entries with TITLE and build ACTIONS for its interface."
+  (password-debug-info (buffer mode))
+  (if-let ((interface (password-interface mode)))
+    (with-password interface
+      (prompt :prompt title
+              :input (or (quri:uri-domain (url (buffer mode))) "")
+              :sources (make-instance 'password-source
+                                      :password-instance interface
+                                      :actions-on-return
+                                      (mapcar (lambda (action) (funcall action interface))
+                                              actions))))
+    (progn
+      (echo-warning "No password manager found.")
+      nil)))
+
 (define-command copy-password ((mode password-mode))
-  "Query password and save to clipboard.
-See also `copy-password-prompt-details'."
-  (let ((buffer (buffer mode))
-        (interface (password-interface mode)))
-    (password-debug-info buffer)
-    (if interface
-        (with-password interface
-          (prompt1 :prompt "Password"
-                   :input (quri:uri-domain (url buffer))
-                   :sources (make-instance
-                             'password-source
-                             :buffer buffer
-                             :password-instance interface)))
-        (echo-warning "No password manager found."))))
+  "Query password and save to clipboard."
+  (first (prompt-for-password-entry mode "Password" #'clip-password-action #'clip-username-action)))
 
 (define-command copy-username ((mode password-mode))
   "Query username and save to clipboard."
-  (let ((buffer (buffer mode))
-        (interface (password-interface mode)))
-    (password-debug-info buffer)
-    (if interface
-        (with-password interface
-          (let ((source (make-instance
-                         'password-source
-                         :buffer buffer
-                         :password-instance interface)))
-            (setf (slot-value source 'prompter:actions-on-return)
-                  (list (clip-username-action source)))
-            (prompt :prompt "Username"
-                    :input (quri:uri-domain (url buffer))
-                    :sources source)))
-        (echo-warning "No password manager found."))))
+  (prompt-for-password-entry mode "Username" #'clip-username-action))
+
+(define-command copy-otp ((mode password-mode))
+  "Query OTP code and save to clipboard."
+  (prompt-for-password-entry mode "OTP code" #'clip-otp-action))
