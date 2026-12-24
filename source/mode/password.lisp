@@ -86,6 +86,19 @@ for which the `executable' slot is non-nil."
           (echo "Username saved to clipboard.")
           (echo "No username found.")))))
 
+(defun clip-otp-action (source)
+  (lambda-command clip-otp (password-name)
+    "Save OTP code to clipboard."
+    (let* ((buffer (buffer source))
+           (interface (password-interface buffer))
+           (password-name (first password-name)))
+      (if (password:clip-otp interface :password-name password-name)
+          (echo "OTP code saved to clipboard for ~a seconds."
+                (password:sleep-timer interface))
+          (echo-warning "Password manager ~s does not support OTP codes."
+                        (string-downcase
+                         (class-name (class-of interface))))))))
+
 (define-class password-source (prompter:source)
   ((prompter:name "Passwords")
    (buffer :accessor buffer :initarg :buffer)
@@ -221,6 +234,24 @@ See also `copy-password-prompt-details'."
             (setf (slot-value source 'prompter:actions-on-return)
                   (list (clip-username-action source)))
             (prompt :prompt "Username"
+                    :input (quri:uri-domain (url buffer))
+                    :sources source)))
+        (echo-warning "No password manager found."))))
+
+(define-command copy-otp ((mode password-mode))
+  "Query OTP code and save to clipboard."
+  (let ((buffer (buffer mode))
+        (interface (password-interface mode)))
+    (password-debug-info buffer)
+    (if interface
+        (with-password interface
+          (let ((source (make-instance
+                         'password-source
+                         :buffer buffer
+                         :password-instance interface)))
+            (setf (slot-value source 'prompter:actions-on-return)
+                  (list (clip-otp-action source)))
+            (prompt :prompt "OTP code"
                     :input (quri:uri-domain (url buffer))
                     :sources source)))
         (echo-warning "No password manager found."))))
