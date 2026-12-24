@@ -83,19 +83,33 @@ A positive value shifts to the bottom.")
        "; f" 'follow-hint-new-buffer
        "F" 'follow-hint-new-buffer-focus)))))
 
+(defun hint-font-face-css ()
+  "CSS that loads the bundled monospace faces used by hint badges."
+  (concatenate
+   'string
+   "@font-face{font-family:\"DejaVu Sans Mono\";font-weight:400;"
+   "src:url(\"nyxt-resource:DejaVuSansMono.ttf\") format(\"truetype\");}"
+   "@font-face{font-family:\"DejaVu Sans Mono\";font-weight:700;"
+   "src:url(\"nyxt-resource:DejaVuSansMono-Bold.ttf\") format(\"truetype\");}"))
+
 (defmethod style ((mode hint-mode))
   "The style of the hint overlays.
 
 Badges keep the theme colors. The type is a fixed size, bold, and drawn on an
-opaque badge with a halo so the letters stay readable on any page."
+opaque badge with a hairline so the letters stay readable on any page."
   (let* ((theme (theme *browser*))
          (background (theme:background-color- theme))
          (preferred (theme:on-background-color theme))
          (foreground (if (and background preferred
                               (>= (theme:contrast-ratio preferred background) 4.5))
                          preferred
-                         (theme:contrasting-color background))))
+                         (theme:contrasting-color background)))
+         (hairline (format nil "color-mix(in srgb, ~a 22%, transparent)" foreground)))
     (theme:themed-css theme
+      '(:font-face :font-family "dejavu sans mono" :font-weight "400"
+        :src "url('nyxt-resource:DejaVuSansMono.ttf')" "format('truetype')")
+      '(:font-face :font-family "dejavu sans mono" :font-weight "700"
+        :src "url('nyxt-resource:DejaVuSansMono-Bold.ttf')" "format('truetype')")
       `(".nyxt-hint"
         :display "inline-block"
         :background-color ,background
@@ -107,17 +121,14 @@ opaque badge with a halo so the letters stay readable on any page."
         :letter-spacing "0.02em"
         :line-height "1.2"
         :white-space "nowrap"
-        :text-shadow ,(format nil "0 0 1px ~a" background)
-        :box-shadow ,(format nil "0 0 0 1px ~a, 0 2px 5px rgba(0, 0, 0, 0.45)" background)
+        :box-shadow ,(format nil "0 0 0 1px ~a" hairline)
         :transform ,(format nil "translate(~a%,~a%)"
                             (+ (x-translation mode)
                                (if (eq (x-placement mode) :right) -100 0))
                             (y-translation mode))
         :padding "0 3px"
-        :border-color ,theme:primary-color+
+        :border "none"
         :border-radius "3px"
-        :border-width "2px"
-        :border-style "solid"
         :opacity "1"
         :pointer-events "none"
         :user-select "none"
@@ -132,9 +143,11 @@ opaque badge with a halo so the letters stay readable on any page."
         :font-weight "bold")
       `(".nyxt-hint.nyxt-current-hint"
         :background-color ,theme:action-color
-        :color ,theme:on-action-color)
-      '(".nyxt-hint span.nyxt-match-hint"
-        :opacity "0.4")
+        :color ,theme:on-action-color
+        :box-shadow "none")
+      `(".nyxt-hint span.nyxt-match-hint"
+        :color ,theme:primary-color
+        :opacity "1")
       `(".nyxt-element-hint"
         :background-color ,theme:action-color))))
 
@@ -477,9 +490,22 @@ Scrolls inside the page and the page itself both change that position."
                           (ps:chain records (push (nyxt-hint-record element hint))))))
              (nyxt-hint-layout)))
          records))
+     (defun nyxt-hint-ensure-fonts (font-css)
+       "Load the hint monospace faces on the document.
+@font-face rules inside the hint shadow root do not register."
+       (unless (nyxt/ps:qs-id document "nyxt-hint-fonts")
+         (let ((style (ps:chain document (create-element "style"))))
+           (setf (ps:@ style id) "nyxt-hint-fonts"
+                 (ps:@ style text-content) font-css)
+           (ps:chain document document-element (append-child style))
+           (ps:chain document fonts ready
+                     (then (lambda ()
+                             (when (ps:@ window nyxt-hint-layout)
+                               (nyxt-hint-layout))))))))
      (let* ((selector (ps:lisp selector))
             (alphabet (ps:lisp alphabet))
             (css (ps:lisp css))
+            (font-css (ps:lisp (hint-font-face-css)))
             (right-align-p (ps:lisp (eq x-placement :right)))
             (show-scope-p (ps:lisp show-scope-p))
             (old (nyxt/ps:qs-id document "nyxt-hints"))
@@ -499,6 +525,7 @@ Scrolls inside the page and the page itself both change that position."
              (ps:@ window nyxt-hint-pending) (array)
              (ps:@ window nyxt-hint-draw-pending) nyxt-hint-draw-pending
              (ps:@ window nyxt-hint-layout) nyxt-hint-layout)
+       (nyxt-hint-ensure-fonts font-css)
        (ps:chain style (replace-sync css))
        (setf (ps:chain shadow adopted-style-sheets) (array style))
        (setf (ps:@ hints-parent id) "nyxt-hints")
