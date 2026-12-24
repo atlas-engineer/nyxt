@@ -10,10 +10,6 @@
 - [[#bill-of-materials][Bill of Materials]]
   - [[#source][Source]]
   - [[#common-lisp][Common Lisp]]
-  - [[#web-renderers][Web renderers]]
-    - [[#webkitgtk][WebKitGTK]]
-    - [[#cef][CEF]]
-  - [[#other][Other]]
 - [[#development-environment][Development environment]]
   - [[#tests][Tests]]
 - [[#installation][Installation]]
@@ -48,60 +44,6 @@ when the registry does not publish that system.  =ocicl install= fetches the
 pinned sources into =./ocicl=, which is not part of the repository.  =make=
 runs that install and loads =ocicl-runtime= so ASDF can find the systems.
 Run the Lisp image with its current directory at the repository root.
-
-** Web renderers
-
-Nyxt is designed to be web engine agnostic so its dependencies vary.
-
-*** WebKitGTK
-
-Using the latest [[https://webkitgtk.org][WebKitGTK]] version is advised for security concerns.  The oldest
-version that supports all features is 2.36.
-
-The packages that provide the following shared objects are required:
-
-- libwebkit2gtk-4.1.so
-- libgobject-2.0.so
-- libgirepository-1.0.so
-- libglib-2.0.so
-- libgthread-2.0.so
-- libgio-2.0.so
-- libcairo.so
-- libpango-1.0.so
-- libpangocairo-1.0.so
-- libgdk_pixbuf-2.0.so
-- libgdk-3.so
-- libgtk-3.so
-
-To improve media stream it is recommended to install =gst-libav= and the
-following plugins:
-
-- gst-plugins-bad
-- gst-plugins-base
-- gst-plugins-good
-- gst-plugins-ugly
-
-*** CEF
-
-[[https://bitbucket.org/chromiumembedded/cef][CEF]] is the default renderer.
-Pass =CEF_ROOT= to =make= so the build can compile =libcl-cef.so= against the
-CEF SDK.
-
-** Other
-
-The packages that provide the following shared objects are required:
-
-- libssl.so.3
-- libcrypto.so.3
-- libfixposix.so.3
-- libsqlite3.so
-
-Additionally, the following packages:
-
-- wayland-scanner, wayland-client, and libX11 :: Linux clipboard, via
-  [[https://github.com/atlas-engineer/cl-clipboard][cl-clipboard]]. Nyxt owns the
-  selection itself, so =xclip= and =wl-clipboard= are not required;
-- enchant :: spellchecking (optional).
 
 * Development environment
 
@@ -162,7 +104,6 @@ Feel free to contact us at any point if you need guidance.
 
 - To learn Common Lisp, see [[https://nyxt-browser.com/learn-lisp]];
 - [[https://github.com/atlas-engineer/nyxt/issues][Open up an issue on GitHub]];
-- Find Nyxt on Libera IRC: =#nyxt=
 - [[https://discord.gg/YXCk7gDKgJ][Nyxt's Discord]];
 
 ** Commit style
@@ -186,8 +127,7 @@ Nyxt uses the following branches:
 
 - =master= for development;
 - =<feature-branches>= for working on particular features;
-- =<integer>-series= to backport commits corresponding to specific major
-  versions.
+- =develop= for the latest version that will become the next release.
 
 Branch off from the target branch and rebase onto it right before merging as to
 avoid merge conflicts.
