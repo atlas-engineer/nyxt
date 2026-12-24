@@ -67,6 +67,16 @@
   (assert-eq 'nyxt/mode/expedition:toggle-expedition-panel
              (mode-keyscheme-binding 'nyxt:base-mode keyscheme:vi-insert "C-P e")))
 
+(define-test hotkeys-panel-bindings ()
+  (assert-eq 'nyxt/mode/hotkeys:toggle-hotkeys-panel
+             (mode-keyscheme-binding 'nyxt:base-mode keyscheme:default "C-P k"))
+  (assert-eq 'nyxt/mode/hotkeys:toggle-hotkeys-panel
+             (mode-keyscheme-binding 'nyxt:base-mode keyscheme:emacs "C-x 4 k"))
+  (assert-eq 'nyxt/mode/hotkeys:toggle-hotkeys-panel
+             (mode-keyscheme-binding 'nyxt:base-mode keyscheme:vi-normal "g p k"))
+  (assert-eq 'nyxt/mode/hotkeys:toggle-hotkeys-panel
+             (mode-keyscheme-binding 'nyxt:base-mode keyscheme:vi-insert "C-P k")))
+
 (define-test cua-macos-keybindings ()
   (assert-eq 'make-buffer-focus
              (mode-keyscheme-binding 'nyxt:base-mode keyscheme:cua "C-t"))

@@ -26,14 +26,7 @@ Multiple key presses can be chained: in 'C-x C-s', you would have to press
 
       (:nsection :title "Quickstart keys"
         (:ul
-         (list-command-information '(set-url reload-current-buffer
-                                     set-url-new-buffer
-                                     switch-buffer-previous
-                                     nyxt/mode/history:history-backwards
-                                     nyxt/mode/history:history-forwards
-                                     nyxt/mode/hint:follow-hint
-                                     nyxt/mode/hint:follow-hint-new-buffer
-                                     quit execute-command describe-bindings))))
+         (list-command-information *tutorial-quickstart-commands*)))
 
       (:nsection :title "Buffers"
         (:p "Nyxt uses the concept of buffers instead of tabs. Unlike tabs, buffers
