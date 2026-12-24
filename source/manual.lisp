@@ -3,13 +3,7 @@
 
 (in-package :nyxt)
 
-(defun manual-html (&optional buffer)
-  (spinneret:with-html-string
-    (:ntoc
-      (tutorial-content)
-      (manual-content buffer))))
-
-(defun manual-content (&optional buffer)
+(defun manual-content (buffer)
   (spinneret:with-html
     (let ((auto-config-file (namestring (files:expand *auto-config-file*)))
           (config-file (namestring (files:expand *config-file*)))
@@ -30,8 +24,7 @@ it's running!")
         (:p "The following section assumes knowledge of basic Common Lisp or a
 similar programming language.")
         (:p "The user needs to manually create the Nyxt configuration file, and the parent folders if necessary."
-            (when (and buffer ; In case manual is dumped.
-                       (not (files:nil-pathname-p config-file))
+            (when (and (not (files:nil-pathname-p config-file))
                        (not (uiop:file-exists-p config-file)))
               (:p "You can also press the button below to create it."
                   (:p (:a :class "button"
