@@ -1,14 +1,5 @@
 Usage:
-
     make all                 # Generate Nyxt binary at $PWD.
-    make install             # Install Nyxt.
-    make doc                 # Generate Nyxt static documentation.
-
-DESTDIR and PREFIX set the target destination.  Both must be absolute paths.
-When unbound, DESTDIR is set to / and PREFIX is set to $DESTDIR/usr/local/.
-
-NASDF_SOURCE_PATH sets where the source files will be installed.  When unbound,
-it is set to $PREFIX/share/.
 
 Lisp dependencies are pinned in ocicl.csv and fetched by Ocicl into ./ocicl
 (not committed).  Make runs `ocicl install` before compiling.  Systems the OCI
@@ -20,6 +11,3 @@ distribution.
 
 NYXT_VERSION forces the version number, in the rare eventuality that it can't be
 fetched in another way.
-
-The static documentation is particularly useful when it can't be consulted from
-Nyxt itself (where it is dynamically generated at runtime).
