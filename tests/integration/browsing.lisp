@@ -111,6 +111,14 @@
     (drive-prompts
      (lambda () (nyxt/mode/hint:follow-hint (current-page)))
      (list (lambda (prompt)
+             (wait-until
+              (lambda ()
+                (nyxt:ps-eval :buffer (current-page)
+                  (ps:chain (ps:chain |Array| (from (ps:@ document fonts)))
+                            (some (lambda (face)
+                                    (and (string= (ps:@ face family) "NyxtHintMono")
+                                         (string= (ps:@ face status) "loaded")))))))
+              :description "the bundled bold hint font")
              (accept-prompt prompt
                             :input "integration-article"
                             :shows '("Select elements" "integration-article")

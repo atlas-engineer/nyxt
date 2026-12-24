@@ -87,37 +87,36 @@ A positive value shifts to the bottom.")
   "The style of the hint overlays.
 
 Badges keep the theme colors. The type is a fixed size, bold, and drawn on an
-opaque badge with a halo so the letters stay readable on any page."
+opaque badge with a hairline so the letters stay readable on any page."
   (let* ((theme (theme *browser*))
          (background (theme:background-color- theme))
          (preferred (theme:on-background-color theme))
          (foreground (if (and background preferred
                               (>= (theme:contrast-ratio preferred background) 4.5))
                          preferred
-                         (theme:contrasting-color background))))
+                         (theme:contrasting-color background)))
+         (hairline (format nil "color-mix(in srgb, ~a 22%, transparent)" foreground)))
     (theme:themed-css theme
       `(".nyxt-hint"
         :display "inline-block"
         :background-color ,background
         :color ,foreground
-        :font-family ,theme:monospace-font-family
+        :font-family ,(if (string-equal theme:monospace-font-family "DejaVu Sans Mono")
+                          "NyxtHintMono, monospace"
+                          theme:monospace-font-family)
         :font-size "12px"
         :font-weight "bold"
         :font-variant-ligatures "none"
         :letter-spacing "0.02em"
         :line-height "1.2"
         :white-space "nowrap"
-        :text-shadow ,(format nil "0 0 1px ~a" background)
-        :box-shadow ,(format nil "0 0 0 1px ~a, 0 2px 5px rgba(0, 0, 0, 0.45)" background)
+        :box-shadow ,(format nil "0 0 0 1px ~a" hairline)
         :transform ,(format nil "translate(~a%,~a%)"
                             (+ (x-translation mode)
                                (if (eq (x-placement mode) :right) -100 0))
                             (y-translation mode))
         :padding "0 3px"
-        :border-color ,theme:primary-color+
         :border-radius "3px"
-        :border-width "2px"
-        :border-style "solid"
         :opacity "1"
         :pointer-events "none"
         :user-select "none"
@@ -128,13 +127,13 @@ opaque badge with a halo so the letters stay readable on any page."
         :pointer-events "none")
       `(".nyxt-hint.nyxt-mark-hint"
         :background-color ,theme:secondary-color
-        :color ,theme:on-secondary-color
-        :font-weight "bold")
+        :color ,theme:on-secondary-color)
       `(".nyxt-hint.nyxt-current-hint"
         :background-color ,theme:action-color
-        :color ,theme:on-action-color)
-      '(".nyxt-hint span.nyxt-match-hint"
-        :opacity "0.4")
+        :color ,theme:on-action-color
+        :box-shadow "none")
+      `(".nyxt-hint span.nyxt-match-hint"
+        :color ,theme:primary-color)
       `(".nyxt-element-hint"
         :background-color ,theme:action-color))))
 
@@ -499,6 +498,13 @@ Scrolls inside the page and the page itself both change that position."
              (ps:@ window nyxt-hint-pending) (array)
              (ps:@ window nyxt-hint-draw-pending) nyxt-hint-draw-pending
              (ps:@ window nyxt-hint-layout) nyxt-hint-layout)
+       (unless (nyxt/ps:qs-id document "nyxt-hint-font")
+         (let ((font (ps:chain document (create-element "style"))))
+           (setf (ps:@ font id) "nyxt-hint-font"
+                 (ps:@ font text-content)
+                 (ps:lisp (uiop:strcat "@font-face{font-family:NyxtHintMono;font-weight:700;"
+                                       "src:url('nyxt-resource:DejaVuSansMono-Bold.ttf')}")))
+           (ps:chain document document-element (append-child font))))
        (ps:chain style (replace-sync css))
        (setf (ps:chain shadow adopted-style-sheets) (array style))
        (setf (ps:@ hints-parent id) "nyxt-hints")
