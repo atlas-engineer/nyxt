@@ -434,11 +434,7 @@ navigation bindings of `base-mode'."
 
 (-> panel-content-css (theme:theme) string)
 (defun panel-content-css (theme)
-  "Return the stylesheet for the page a panel shows.
-Row names are 13px, as on the buffer list, over an 11px address. A section
-heading matches the panel title at 17px. An annotation note is 13px, and its
-quoted passage is 11px. The page heading and mode menu stay hidden, because
-the panel header already names the page."
+  "Return the stylesheet for the page a panel shows."
   (theme:themed-css theme
     '(".mode-menu, h1"
       :display "none")
@@ -476,6 +472,92 @@ the panel header already names the page."
     '("#nyxt-panel-content ul.notes .snippet"
       :font-size "11px"
       :line-height "17px")
+    '("#nyxt-panel-content table"
+      :display "block"
+      :width "100%"
+      :margin "0"
+      :border "none"
+      :border-radius "7px"
+      :border-collapse "separate"
+      :border-spacing "0"
+      :overflow "hidden"
+      :table-layout "auto")
+    '("#nyxt-panel-content table colgroup, #nyxt-panel-content table thead"
+      :display "none")
+    '("#nyxt-panel-content table tbody"
+      :display "block")
+    '("#nyxt-panel-content table tr.group"
+      :display "block")
+    `("#nyxt-panel-content table tr.group th"
+      :display "block"
+      :padding "17px 17px 7px"
+      :border "none"
+      :background-color "transparent"
+      :font-size "17px"
+      :font-weight "600"
+      :line-height "24px"
+      :color ,theme:on-background-color)
+    '("#nyxt-panel-content table tbody tr.group:first-of-type th"
+      :padding-top "7px")
+    `("#nyxt-panel-content table tbody tr:not(.group)"
+      :display "grid"
+      :grid-template-columns "auto minmax(0, 1fr)"
+      :column-gap "7px"
+      :align-items "baseline"
+      :padding "7px 17px"
+      :border-radius "7px"
+      :box-shadow ,(format nil "inset 0 -1px 0 ~a" theme:background-color-))
+    '("#nyxt-panel-content table tbody tr:not(.group):has(+ tr.group)"
+      :box-shadow "none")
+    '("#nyxt-panel-content table tbody tr:last-child"
+      :box-shadow "none")
+    '("#nyxt-panel-content table th, #nyxt-panel-content table td"
+      :width "auto"
+      :height "auto"
+      :padding "0"
+      :border "none"
+      :background-color "transparent"
+      :font-size "13px"
+      :line-height "17px"
+      :white-space "nowrap")
+    '("#nyxt-panel-content table tbody td"
+      :height "auto"
+      :padding "0"
+      :box-shadow "none")
+    '("#nyxt-panel-content table td:first-child"
+      :grid-column "1 / -1"
+      :min-width "0"
+      :overflow "hidden"
+      :white-space "normal"
+      :overflow-wrap "break-word")
+    `("#nyxt-panel-content table td:first-child a"
+      :font-size "13px"
+      :line-height "17px"
+      :white-space "normal"
+      :overflow-wrap "break-word"
+      :color ,theme:on-background-color)
+    '("#nyxt-panel-content table td:nth-child(2)"
+      :font-size "13px"
+      :font-weight "600"
+      :line-height "17px")
+    `("#nyxt-panel-content table td:nth-child(n+3)"
+      :min-width "0"
+      :overflow "hidden"
+      :text-overflow "ellipsis"
+      :white-space "nowrap"
+      :font-size "11px"
+      :line-height "17px"
+      :color ,theme:primary-color)
+    `("#nyxt-panel-content table tbody tr:not(.group):hover"
+      :background-color ,theme:background-color-
+      :border-radius "7px"
+      :box-shadow "none")
+    '("#nyxt-panel-content table tbody tr:not(.group):hover td"
+      :background-color "transparent"
+      :border-radius "0"
+      :box-shadow "none")
+    '("#nyxt-panel-content table tbody tr:not(.group):has(+ tr:not(.group):hover)"
+      :box-shadow "none")
     `("p.empty"
       :margin "0"
       :padding-left "17px"
