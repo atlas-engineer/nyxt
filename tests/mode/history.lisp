@@ -13,7 +13,8 @@
                                    :history-file
                                    (make-instance 'history-file
                                                   :profile (make-instance 'files:virtual-profile))))
-         (buffer (make-instance 'modable-buffer)))
+         (*load-viewport-receiver* nil)
+         (buffer (make-instance 'web-buffer)))
     (enable-modes* 'nyxt/mode/history:history-mode buffer)
     (let ((mode (find-mode buffer 'nyxt/mode/history:history-mode)))
       (setf (nyxt/mode/history:history-blocklist mode)
@@ -22,16 +23,33 @@
                     (quri:uri "https://blocked.example/x") mode))
       (assert-false (nyxt/mode/history:blocked-p
                      (quri:uri "https://ok.example") mode))
-      (assert-equality #'quri:uri=
-                       (quri:uri "https://ok.example")
-                       (nyxt/mode/history::add-url-to-history
-                        (quri:uri "https://ok.example") mode :title "OK"))
-      (assert-false (nyxt/mode/history::add-url-to-history
-                     (quri:uri "https://blocked.example/x") mode :title "No"))
+      (on-signal-load-finished mode (quri:uri "https://blocked.example/x") "No")
+      (assert-false *load-viewport-receiver*)
+      (on-signal-load-finished mode (quri:uri "https://ok.example") "OK")
       (assert-eq 1 (length (history-vector *browser*)))
       (assert-string= "OK" (title (aref (history-vector *browser*) 0)))
       (assert-eq 1 (length (nyxt/mode/history:visits mode)))
-      (assert-string= "OK" (title (aref (nyxt/mode/history:visits mode) 0))))))
+      (let ((visit (aref (nyxt/mode/history:visits mode) 0))
+            (bytes #(17 29 43)))
+        (assert-eq visit (aref (history-vector *browser*) 0))
+        (assert-false (nyxt/mode/history:viewport-snapshot mode visit))
+        (funcall *load-viewport-receiver* bytes)
+        (let ((next-visit (nyxt/mode/history::add-url-to-history (url visit) mode)))
+          (assert-false (nyxt/mode/history:viewport-snapshot mode next-visit))
+          (assert-eq bytes (nyxt/mode/history:viewport-snapshot mode visit)))))))
+
+(define-test snapshot-urls-address-exact-bytes ()
+  (let* ((callback (first (gethash "nyxt-viewport" nyxt::*schemes*)))
+         (old (vector 15 27))
+         (new (vector 34 68))
+         (old-url (nyxt/mode/history:viewport-snapshot-url old))
+         (new-url (nyxt/mode/history:viewport-snapshot-url new)))
+    (assert-string= old-url (nyxt/mode/history:viewport-snapshot-url old))
+    (assert-false (string= old-url new-url))
+    (assert-eq old (funcall callback old-url))
+    (assert-eq new (funcall callback new-url))
+    (assert-eql 404 (nth-value 2 (funcall callback (concatenate 'string old-url "/7"))))
+    (assert-eql 404 (nth-value 2 (funcall callback (concatenate 'string old-url "?length=2"))))))
 
 (define-test nosave-buffer-omits-global-history ()
   (let* ((*browser* (make-instance 'browser
@@ -138,6 +156,64 @@
          (quri:uri "https://alpha.example/d") alpha-history :title "Alpha two")
         (assert-false (search "Alpha two" (page)))))
     (assert-true (fboundp 'nyxt/mode/history:toggle-buffer-history-panel))))
+
+(define-test buffers-history-sources-stay-per-buffer ()
+  (let* ((nyxt::*setf-handlers* (sera:dict))
+         (*browser* (make-instance 'browser
+                                   :history-file
+                                   (make-instance 'history-file
+                                                  :profile (make-instance 'files:virtual-profile))))
+         (alpha (make-instance 'web-buffer
+                               :title "Alpha"
+                               :url (quri:uri "https://example.com/a")))
+         (beta (make-instance 'web-buffer
+                              :title "Alpha"
+                              :url (quri:uri "https://example.com/b")))
+         (alpha-history (progn
+                          (enable-modes* 'nyxt/mode/history:history-mode alpha)
+                          (find-mode alpha 'nyxt/mode/history:history-mode)))
+         (beta-history (progn
+                         (enable-modes* 'nyxt/mode/history:history-mode beta)
+                         (find-mode beta 'nyxt/mode/history:history-mode))))
+    (nyxt/mode/history::add-url-to-history
+     (quri:uri "https://example.com/a") alpha-history :title "Alpha")
+    (nyxt/mode/history::add-url-to-history
+     (quri:uri "https://example.com/b") beta-history :title "Beta")
+    (let ((visits (nyxt/mode/history:visits alpha-history)))
+      (loop for index from 1 to 101
+            do (vector-push-extend (make-instance 'history-entry :title (write-to-string index))
+                                  visits))
+      (destructuring-bind (alpha-source beta-source)
+          (nyxt/mode/history::history-sources (list alpha beta) #'cons)
+        (let ((entries (prompter:constructor alpha-source)))
+          (assert-eql 100 (length entries))
+          (assert-eq (aref visits 2) (alex:lastcar entries))
+          (assert-eq (aref visits 101) (first entries)))
+        (assert-string= "Alpha - https://example.com/a" (prompter:name alpha-source))
+        (assert-string= "Alpha - https://example.com/b" (prompter:name beta-source))
+        (loop for source in (list alpha-source beta-source)
+              for owner in (list alpha beta)
+              for visit = (first (prompter:constructor source))
+              do (assert-eq owner (buffer source))
+                 (assert-equal (cons owner visit)
+                               (funcall (first (prompter:actions-on-current-suggestion source))
+                                        visit))
+                 (assert-equal (list (cons owner visit))
+                               (funcall (prompter:default-action-on-return source)
+                                        (list visit))))))))
+
+(define-test jump-to-buffer-history-bindings ()
+  (let ((buffer (make-instance 'web-buffer)))
+    (enable-modes* '(base-mode nyxt/mode/document:document-mode nyxt/mode/history:history-mode)
+                   buffer)
+    (loop for (scheme key) in (list (list keyscheme:default "C-H")
+                                    (list keyscheme:cua "C-H")
+                                    (list keyscheme:emacs "M-b")
+                                    (list keyscheme:vi-normal "M-H")
+                                    (list keyscheme:vi-insert "C-H"))
+          do (setf (keyscheme buffer) scheme)
+             (assert-eq 'nyxt/mode/history:jump-to-buffer-history
+                        (keymaps:lookup-key key (current-keymaps buffer))))))
 
 (define-test history-mode-keyscheme-bindings ()
   (assert-eq 'nyxt/mode/history:history-backwards

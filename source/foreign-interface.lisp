@@ -254,13 +254,14 @@ BEYOND-VIEWPORT-P is the whole document, scaled to fit MAX-WIDTH and
 MAX-HEIGHT. Otherwise the image is the visible page."))
 
 (export-always 'update-visible-snapshot)
-(-> update-visible-snapshot (web-buffer &key (:quality integer)) t)
-(defun update-visible-snapshot (buffer &key (quality 80))
+(-> update-visible-snapshot (web-buffer &key (:quality integer) (:expected-load t)) t)
+(defun update-visible-snapshot (buffer &key (quality 80) (expected-load (snapshot-load buffer)))
   "Store a lossy WebP of BUFFER's visible page in `visible-snapshot'.
-Return the bytes, or NIL when the renderer has no snapshot."
-  (when (and (web-buffer-p buffer) (not (dead-buffer-p buffer)))
+Return the bytes, or NIL if EXPECTED-LOAD is no longer current or capture fails."
+  (when (and (eq expected-load (snapshot-load buffer)) (not (dead-buffer-p buffer)))
     (let ((bytes (ffi-buffer-capture-snapshot buffer :quality quality)))
-      (when (and (vectorp bytes) (plusp (length bytes)))
+      (when (and (vectorp bytes) (plusp (length bytes))
+                 (eq expected-load (snapshot-load buffer)) (not (dead-buffer-p buffer)))
         (setf (visible-snapshot buffer) bytes)))))
 
 (export-always 'update-document-snapshot)
@@ -286,18 +287,29 @@ offscreen, so the live view stays as it is. Return the bytes, or NIL."
   (declare (ignore url))
   (setf (document-snapshot buffer) nil))
 
-(defmethod on-signal-load-finished :after ((buffer web-buffer) url title)
-  "Copy the composited frame once the load has settled.
-The copy does not resize the view. A whole-document picture is painted when a
-minimap asks for one."
-  (declare (ignore title))
-  (unless (or (null url)
-              (panel-buffer-p buffer)
-              (equal (quri:uri-scheme url) "about"))
-    (run-thread "buffer-snapshots"
-      (sleep 0.25)
-      (unless (dead-buffer-p buffer)
-        (update-visible-snapshot buffer)))))
+(export-always '*load-viewport-receiver*)
+(defvar *load-viewport-receiver* nil
+  "Function to receive the viewport bytes from the current load, or NIL.")
+
+(defmethod (setf status) :before (status (buffer web-buffer))
+  (declare (ignore status))
+  (setf (snapshot-load buffer) (list nil)))
+
+(-> dispatch-buffer-load-finished (web-buffer (maybe quri:uri) (maybe string) t) t)
+(defun dispatch-buffer-load-finished (buffer url title load)
+  "Signal that BUFFER loaded URL and capture its viewport if LOAD is still current.
+The renderer takes LOAD from `snapshot-load' before queuing the load-finished worker."
+  (let ((*load-viewport-receiver* nil))
+    (on-signal-load-finished buffer url title)
+    (when (and (eq load (snapshot-load buffer))
+               url (not (panel-buffer-p buffer))
+               (not (string= (quri:uri-scheme url) "about")))
+      (let ((receive *load-viewport-receiver*))
+        (run-thread "buffer-snapshots"
+          (sleep 0.25)
+          (when (and (eq :finished (status buffer)) (url-equal url (url buffer)))
+            (when-let ((bytes (update-visible-snapshot buffer :expected-load load)))
+              (funcall* receive bytes))))))))
 
 (define-ffi-generic ffi-buffer-post-bytes (buffer name octets &key start end)
   (:method ((buffer t) name octets &key start end)

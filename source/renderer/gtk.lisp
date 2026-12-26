@@ -1368,11 +1368,12 @@ non-null pointer."
              (setf (provisional-load-p buffer) nil)
              (unless (eq (slot-value buffer 'nyxt::status) :failed)
                (setf (nyxt::status buffer) :finished))
-             (let ((page-title (ffi-buffer-title buffer)))
+             (let ((load (nyxt::snapshot-load buffer))
+                   (page-title (ffi-buffer-title buffer)))
                (run-buffer-thread "load-finished" buffer
                  (unless (or (nyxt::load-failed-p buffer) (url-empty-p url))
                    (setf (url buffer) url))
-                 (on-signal-load-finished buffer url page-title)
+                 (nyxt::dispatch-buffer-load-finished buffer url page-title load)
                  (unless (internal-url-p url)
                    (echo "Finished loading ~s." (render-url url))))))))))
 

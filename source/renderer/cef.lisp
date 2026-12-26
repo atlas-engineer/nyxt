@@ -713,10 +713,12 @@ register the functions that follow a page."
     (cef:add-listener buffer :did-finish-load
                       (lambda (buffer data)
                         (setf (nyxt::status buffer) :finished)
-                        (let ((url (event-url data)))
+                        (let ((url (event-url data))
+                              (load (nyxt::snapshot-load buffer)))
                           (run-buffer-thread "load-finished" buffer
                             (setf (url buffer) url)
-                            (on-signal-load-finished buffer url (ffi-buffer-title buffer))))))
+                            (nyxt::dispatch-buffer-load-finished
+                             buffer url (ffi-buffer-title buffer) load)))))
     (cef:add-listener buffer :did-fail-load
                       (lambda (buffer data)
                         ;; ERR_ABORTED (-3) is a navigation that was replaced.

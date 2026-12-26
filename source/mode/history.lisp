@@ -18,12 +18,26 @@
     :type vector
     :documentation "Visits this buffer recorded, oldest first.
 A vector of `history-entry'.")
+   (viewport-snapshots
+    (make-hash-table)
+    :export nil
+    :documentation "In-memory viewport captures keyed by visit.")
    (visit-revision
     0
     :type integer
     :documentation "How many times this buffer's `visits' have grown.
 Set after `visits' grows. A `define-setf-handler' on it redraws an open
-buffer history panel.")))
+buffer history panel.")
+   (keyscheme-map
+    (define-keyscheme-map "history-mode" ()
+      keyscheme:default
+      (list "C-H" 'jump-to-buffer-history)
+      keyscheme:emacs
+      (list "M-b" 'jump-to-buffer-history)
+      keyscheme:vi-normal
+      (list "M-H" 'jump-to-buffer-history)
+      keyscheme:vi-insert
+      (list "C-H" 'jump-to-buffer-history)))))
 
 (define-configuration context-buffer
   ((default-modes (cons 'history-mode %slot-value%))))
@@ -167,16 +181,175 @@ A value that is not an integer, or not its decimal text, counts as 100."
   (ffi-buffer-load panel (quri:uri (nyxt-url 'list-history))))
 
 (-> buffer-visits (buffer integer) list)
+(export-always 'buffer-visits)
 (defun buffer-visits (buffer limit)
   "Return the LIMIT most recent visits BUFFER recorded, newest first."
   (let ((mode (find-mode buffer 'history-mode)))
     (if (and mode *browser*)
         (bt:with-recursive-lock-held ((nyxt::history-lock *browser*))
-          (let* ((vector (visits mode))
-                 (end (length vector))
-                 (from (max 0 (- end (max limit 0)))))
-            (nreverse (coerce (subseq vector from end) 'list))))
+          (let* ((visits (visits mode))
+                 (end (length visits)))
+            (loop for index downfrom (1- end) to (max 0 (- end limit))
+                  collect (aref visits index))))
         '())))
+
+(defvar *snapshot-paths* (tg:make-weak-hash-table :test 'eq :weakness :key))
+(defvar *snapshots-by-path* (tg:make-weak-hash-table :test 'equal :weakness :value))
+
+(export-always 'viewport-snapshot-url)
+(defun viewport-snapshot-url (bytes)
+  "Return a URL for these exact viewport BYTES without extending their lifetime."
+  (sera:synchronized (*snapshot-paths*)
+    (let ((path (or (gethash bytes *snapshot-paths*)
+                    (uiop:strcat "/" (ironclad:byte-array-to-hex-string
+                                      (ironclad:random-data 16))))))
+      (setf (gethash bytes *snapshot-paths*) path
+            (gethash path *snapshots-by-path*) bytes)
+      (uiop:strcat "nyxt-viewport://snapshot" path))))
+
+(define-internal-scheme "nyxt-viewport"
+  (lambda (url)
+    (let* ((uri (quri:uri url))
+           (bytes (when (and (equal (quri:uri-host uri) "snapshot")
+                             (not (quri:uri-query uri)))
+                    (sera:synchronized (*snapshot-paths*)
+                      (gethash (quri:uri-path uri) *snapshots-by-path*)))))
+      (if bytes
+          (values bytes "image/webp" 200 '(("Cache-Control" . "no-store")))
+          (values "" "text/plain" 404 nil "Not Found")))))
+
+(define-class history-preview-buffer (context-buffer input-buffer auxiliary-buffer)
+  ()
+  (:metaclass user-class)
+  (:documentation "A temporary view for a saved viewport, isolated from the live page."))
+
+(defmethod include-in-buffer-list-p ((buffer history-preview-buffer))
+  nil)
+
+(defmethod (setf buffer) :after ((preview history-preview-buffer) (window window))
+  "Inset PREVIEW like the page, including clearance for side panels."
+  (declare (ignore preview))
+  (nyxt::apply-page-container window))
+
+(defun show-history-viewport (buffer bytes &key initialize-p)
+  "Display the saved WebP viewport in BUFFER, creating the image if INITIALIZE-P."
+  (let ((src (viewport-snapshot-url bytes)))
+    (if initialize-p
+        (nyxt::html-set
+         (spinneret:with-html-string
+           (:style "html,body{margin:0;padding:0;width:100%;height:100%;overflow:hidden;background:Canvas}")
+           (:img :id "nyxt-history-viewport"
+                 :alt "Saved viewport"
+                 :style (uiop:strcat "position:fixed;top:0;left:0;width:100%;height:100%;"
+                                     "object-fit:cover;object-position:top center;"
+                                     "background:Canvas")
+                 :src src))
+         buffer)
+        (ps-eval :async t :buffer buffer
+          (setf (ps:@ (nyxt/ps:qs document "#nyxt-history-viewport") src) (ps:lisp src))))))
+
+(defun history-source-name (buffer buffers)
+  "Return the prompt source name for BUFFER's visits.
+Add BUFFER's address if its title repeats among the sources for BUFFERS."
+  (flet ((heading (buffer)
+           (let ((title (title buffer)))
+             (if (str:emptyp title) (render-url (url buffer)) title))))
+    (let ((name (heading buffer)))
+      (if (and (not (str:emptyp (title buffer)))
+               (> (count name buffers :key #'heading :test #'string=) 1))
+          (format nil "~a - ~a" name (render-url (url buffer)))
+          name))))
+
+(define-class buffer-history-source (prompter:source)
+  ((buffer nil :type (maybe buffer))
+   (prompter:filter-preprocessor #'prompter:filter-exact-matches)
+   (prompter:actions-on-current-suggestion-enabled-p t))
+  (:metaclass user-class)
+  (:documentation "Source for visits recorded in one buffer."))
+
+(defun history-sources (buffers follow)
+  "Make one source for each buffer with visits."
+  (let ((histories (loop for buffer in buffers
+                         for visits = (buffer-visits buffer 100)
+                         when visits collect (cons buffer visits))))
+    (loop with owners = (mapcar #'car histories)
+          for (owner . visits) in histories
+          collect (let ((buffer owner))
+                    (make-instance
+                     'buffer-history-source
+                     :buffer buffer
+                     :name (history-source-name buffer owners)
+                     :constructor visits
+                     :actions-on-current-suggestion (lambda (visit) (funcall follow buffer visit))
+                     :actions-on-return (lambda-command select-buffer-visit (visits)
+                                          "Select a visit in its original buffer."
+                                          (list (cons buffer (first visits)))))))))
+
+(export-always 'reopen-buffer-visit)
+(defun reopen-buffer-visit (buffer visit window)
+  "Show BUFFER in WINDOW, if supplied, and reopen VISIT unless its URL is already open."
+  (unless (or (dead-buffer-p buffer)
+              (and window
+                   (or (not (member window (window-list)))
+                       (and (not (eq buffer (buffer window)))
+                            (not (ffi-window-set-buffer window buffer :focus t))))))
+    (unless (url-equal (url visit) (url buffer))
+      (ffi-buffer-load buffer (url visit)))))
+
+(defun jump-to-history (origin buffers prompt empty-message)
+  "Preview and reopen a visit recorded by one of BUFFERS in ORIGIN's window."
+  (let ((window (window origin))
+        (lock (bt:make-lock "History preview"))
+        prompter preview shown-snapshot closed-p)
+    (labels ((restore-page ()
+               (when (and preview (member window (window-list))
+                          (eq preview (buffer window)) (not (dead-buffer-p origin)))
+                 (ffi-window-set-buffer window origin
+                                        :focus (not (current-prompt-buffer window)))))
+             (close-preview ()
+               (bt:with-lock-held (lock)
+                 (setf closed-p t)
+                 (when preview
+                   (restore-page)
+                   (unless (dead-buffer-p preview)
+                     (ffi-buffer-delete preview)))))
+             (follow (owner visit)
+               (bt:with-lock-held (lock)
+                 (when (and (not closed-p) (member window (window-list))
+                            (not (dead-buffer-p origin))
+                            (or (eq (buffer window) origin) (eq (buffer window) preview))
+                            (or (not prompter)
+                                (eq visit (current-suggestion-value prompter))))
+                   (let ((mode (unless (dead-buffer-p owner)
+                                 (find-mode owner 'history-mode))))
+                     (if-let ((bytes (and mode (viewport-snapshot mode visit))))
+                       (progn
+                         (unless preview
+                           (setf preview (make-instance 'history-preview-buffer
+                                                        :title "History preview" :no-hook-p t)))
+                         (unless (eq bytes shown-snapshot)
+                           (show-history-viewport preview bytes :initialize-p (null shown-snapshot))
+                           (setf shown-snapshot bytes))
+                         (unless (eq (buffer window) preview)
+                           (ffi-window-set-buffer window preview :focus nil)))
+                       (restore-page)))))))
+      (if-let ((sources (history-sources buffers #'follow)))
+        (when-let ((selection (unwind-protect
+                                  (prompt1 :prompt prompt :sources sources
+                                           :constructor (lambda (buffer) (setf prompter buffer)))
+                                (close-preview))))
+          (reopen-buffer-visit (car selection) (cdr selection) window))
+        (echo "~a" empty-message)))))
+
+(define-command jump-to-buffer-history (buffer)
+  "Preview the last 100 visits in BUFFER and reopen the selected page."
+  (jump-to-history buffer (list buffer) "Jump to buffer history" "This buffer has no history."))
+
+(define-command-global jump-to-buffers-history ()
+  "Preview visits from every open buffer and reopen the selected page in its buffer."
+  (let ((origin (buffer (current-window))))
+    (jump-to-history origin (cons origin (remove origin (buffer-list)))
+                     "Jump to buffers history" "No open buffer has history.")))
 
 (define-mode buffer-history-listing-mode ()
   "Mode for the `list-buffer-history' panel."
@@ -276,7 +449,7 @@ The list element keeps a row it has already built."
   (ffi-buffer-load panel (quri:uri (nyxt-url 'list-buffer-history))))
 
 (defmethod add-url-to-history (url (mode history-mode) &key (title ""))
-  "Record URL in MODE's `visits' and in global history."
+  "Record URL in MODE's `visits' and in global history. Return the new entry."
   (unless (blocked-p url mode)
     (let ((parsed (url url)))
       (unless (url-empty-p parsed)
@@ -288,10 +461,23 @@ The list element keeps a row it has already built."
               (vector-push-extend entry history-vector)
               (setf (files:content history-file) history-vector))
             (vector-push-extend entry (visits mode)))
-          (note-history-changed))
-        (incf (visit-revision mode))
-        url))))
+          (note-history-changed)
+          (incf (visit-revision mode))
+          entry)))))
+
+(defun save-viewport-snapshot (mode visit bytes)
+  (when *browser*
+    (bt:with-recursive-lock-held ((nyxt::history-lock *browser*))
+      (setf (gethash visit (viewport-snapshots mode)) bytes))))
 
 (defmethod nyxt:on-signal-load-finished ((mode history-mode) url title)
-  (add-url-to-history url mode :title title)
+  (when-let ((visit (add-url-to-history url mode :title title)))
+    (setf *load-viewport-receiver* (lambda (bytes) (save-viewport-snapshot mode visit bytes))))
   url)
+
+(export-always 'viewport-snapshot)
+(defun viewport-snapshot (mode visit)
+  "Return the load-time viewport for VISIT in MODE, or NIL if unavailable."
+  (when *browser*
+    (bt:with-recursive-lock-held ((nyxt::history-lock *browser*))
+      (gethash visit (viewport-snapshots mode)))))

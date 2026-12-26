@@ -808,6 +808,10 @@ Example:
     :type (or null vector)
     :documentation "Lossy WebP of the page currently on screen.
 NIL until a capture succeeds. Refreshed when the page finishes loading.")
+   (snapshot-load
+    nil
+    :export nil
+    :documentation "Marker invalidating pending captures when the load status changes.")
    (document-snapshot
     nil
     :type (or null vector)
