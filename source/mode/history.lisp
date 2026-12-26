@@ -22,6 +22,9 @@ A vector of `history-entry'.")
     (make-hash-table)
     :export nil
     :documentation "In-memory viewport captures keyed by visit.")
+   (viewport-revision
+    0
+    :documentation "Incremented when a visit's viewport becomes available.")
    (visit-revision
     0
     :type integer
@@ -468,7 +471,8 @@ The list element keeps a row it has already built."
 (defun save-viewport-snapshot (mode visit bytes)
   (when *browser*
     (bt:with-recursive-lock-held ((nyxt::history-lock *browser*))
-      (setf (gethash visit (viewport-snapshots mode)) bytes))))
+      (setf (gethash visit (viewport-snapshots mode)) bytes))
+    (incf (viewport-revision mode))))
 
 (defmethod nyxt:on-signal-load-finished ((mode history-mode) url title)
   (when-let ((visit (add-url-to-history url mode :title title)))
@@ -481,3 +485,18 @@ The list element keeps a row it has already built."
   (when *browser*
     (bt:with-recursive-lock-held ((nyxt::history-lock *browser*))
       (gethash visit (viewport-snapshots mode)))))
+
+(export-always 'viewport-history)
+(defun viewport-history (mode limit)
+  "Return up to LIMIT of MODE's visits with saved viewport bytes, newest first."
+  (when *browser*
+    (bt:with-recursive-lock-held ((nyxt::history-lock *browser*))
+      (let ((visits (visits mode))
+            (snapshots (viewport-snapshots mode)))
+        (loop with remaining = limit
+              for index downfrom (1- (length visits)) to 0
+              for visit = (aref visits index)
+              for bytes = (gethash visit snapshots)
+              while (plusp remaining)
+              when bytes collect (cons visit bytes)
+                         and do (decf remaining))))))

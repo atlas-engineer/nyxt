@@ -21,7 +21,81 @@ the window that shows it."
 Includes whether BUFFER is the one shown in LISTING-BUFFER's window."
   (list (title buffer)
         (render-url (url buffer))
-        (eq buffer (shown-buffer listing-buffer))))
+        (eq buffer (shown-buffer listing-buffer))
+        (unless (panel-buffer-p listing-buffer)
+          (when-let ((history (find-mode buffer 'nyxt/mode/history:history-mode)))
+            (nyxt/mode/history:viewport-revision history)))))
+
+(defun show-buffer-history-preview ()
+  (ps:ps
+    (let ((preview (nyxt/ps:qs document "#buffer-history-preview"))
+          (tile (ps:@ event current-target)))
+      (when preview
+        (let* ((image (nyxt/ps:qs preview "img"))
+               (rect (ps:chain tile (get-bounding-client-rect)))
+               (mouse-p (string= (ps:@ event type) "mouseenter"))
+               (x (if mouse-p (ps:@ event client-x) (ps:@ rect left)))
+               (y (if mouse-p (ps:@ event client-y) (ps:@ rect bottom))))
+          (flet ((near-pointer (point size limit)
+                   (ps:chain |Math| (max 8 (if (<= (+ point 8 size) (- limit 8))
+                                              (+ point 8)
+                                              (- point 8 size))))))
+            (let ((place-preview
+                    (lambda ()
+                      (unless (ps:@ preview hidden)
+                        (setf (ps:@ preview style left)
+                              (+ (near-pointer x (ps:@ preview offset-width)
+                                               (ps:@ document document-element client-width)) "px")
+                              (ps:@ preview style top)
+                              (+ (near-pointer y (ps:@ preview offset-height)
+                                               (ps:@ document document-element client-height)) "px"))))))
+              (setf (ps:@ image onload) place-preview
+                    (ps:@ image src) (ps:@ (nyxt/ps:qs tile "img") src)
+                    (ps:@ (nyxt/ps:qs preview "span") text-content)
+                    (ps:chain tile (get-attribute "aria-label"))
+                    (ps:@ preview hidden) ps:false)
+              (funcall place-preview))))))))
+
+(ps:defpsmacro hide-buffer-history-preview ()
+  `(let ((preview (nyxt/ps:qs document "#buffer-history-preview")))
+     (when preview
+       (setf (ps:@ preview hidden) t))))
+
+(defun buffer-history-strip (buffer listing-buffer)
+  "Draw up to three saved viewports of BUFFER, newest on the right."
+  (let* ((slots 3)
+         (history (find-mode buffer 'nyxt/mode/history:history-mode))
+         (snapshots (when history (nyxt/mode/history:viewport-history history slots))))
+    (make-instance
+     'user-interface:element
+     :id (format nil "buffer-history-~d" (id buffer))
+     :html-class "buffer-history-strip"
+     :attributes '(:aria-label "Buffer history")
+     :raw (spinneret:with-html-string
+            (loop repeat slots
+                  for (visit . bytes) = (pop snapshots)
+                  do (spinneret:with-html
+                       (if bytes
+                           (let ((entry visit))
+                             (:button :class "buffer-history-thumbnail"
+                                      :type "button"
+                                      :aria-label (render-url (url entry))
+                                      :attrs (list :onmouseenter (show-buffer-history-preview)
+                                                   :onmouseleave
+                                                   (ps:ps (hide-buffer-history-preview)))
+                                      :onfocus (show-buffer-history-preview)
+                                      :onblur (ps:ps (hide-buffer-history-preview))
+                                      :onclick (ps:ps
+                                                 (nyxt/ps:lisp-eval
+                                                  (:title "open-buffer-history-visit"
+                                                   :buffer listing-buffer)
+                                                  (when-let ((window (window listing-buffer)))
+                                                    (nyxt/mode/history:reopen-buffer-visit
+                                                     buffer entry window))))
+                               (:img :alt "" :loading "lazy"
+                                     :src (nyxt/mode/history:viewport-snapshot-url bytes))))
+                           (:figure :class "buffer-history-thumbnail placeholder"
+                                    :aria-hidden "true"))))))))
 
 (-> buffer-row (buffer buffer) t)
 (defun buffer-row (buffer listing-buffer)
@@ -39,7 +113,10 @@ The row of the buffer shown in LISTING-BUFFER's window is marked current."
      :html-class (when current-p "current")
      :attributes (when current-p '(:aria-current "true"))
      :children
-     (list (make-instance 'user-interface:element
+     (append
+      (unless (panel-buffer-p listing-buffer)
+        (list (buffer-history-strip buffer listing-buffer)))
+      (list (make-instance 'user-interface:element
                           :tag :a
                           :title (or detail heading)
                           :attributes '(:href "#")
@@ -66,13 +143,30 @@ The row of the buffer shown in LISTING-BUFFER's window is marked current."
                                     (nyxt/ps:lisp-eval
                                      (:title "close-buffer"
                                       :buffer listing-buffer)
-                                     (delete-buffer :buffers buffer))))))))
+                                     (delete-buffer :buffers buffer)))))))))
+
+(define-class buffer-listing-element (user-interface:dynamic-element)
+  ()
+  (:documentation "A buffer list that updates saved viewports only on an internal page."))
+
+(defmethod user-interface:update ((element buffer-listing-element))
+  (let ((buffer (user-interface:buffer element)))
+    (if (panel-buffer-p buffer)
+        (call-next-method)
+        (ps-eval :buffer buffer :async t
+          (let ((node (ps:chain document (get-element-by-id
+                                          (ps:lisp (user-interface:id element))))))
+            (when (and node (string= (ps:@ location protocol) "nyxt:"))
+              (setf (ps:@ node |outerHTML|)
+                    (ps:lisp (spinneret:with-html-string
+                               (user-interface:to-html element))))
+              (hide-buffer-history-preview)))))))
 
 (define-mode buffer-listing-mode ()
   "Mode for buffer-listing.
 Hosts `list-buffers' page."
   ((listing
-    (make-instance 'user-interface:dynamic-element
+    (make-instance 'buffer-listing-element
                    :tag :p
                    :html-class "empty"
                    :text "No buffers.")
@@ -92,7 +186,9 @@ The list element keeps a row it has already built."
         (setf (user-interface:items element) (reverse (buffer-list)))
         (if (plusp (length (user-interface:items element)))
             (setf (user-interface:tag element) :ul
-                  (user-interface:html-class element) "list"
+                  (user-interface:html-class element) (if (panel-buffer-p listing-buffer)
+                                                         "list"
+                                                         "list with-buffer-history")
                   (user-interface:text element) nil)
             (setf (user-interface:tag element) :p
                   (user-interface:html-class element) "empty"
@@ -124,6 +220,11 @@ The handlers are the ones `status-buffer' uses for its tabs."
       (when-let ((listing-buffer (buffer mode)))
         (when (eq window (window listing-buffer))
           (render-buffers mode)))))
+  (unless (panel-buffer-p (buffer mode))
+    (define-setf-handler nyxt/mode/history:history-mode nyxt/mode/history:viewport-revision mode
+      (lambda (_)
+        (declare (ignore _))
+        (render-buffers mode))))
   (render-buffers mode))
 
 (defmethod disable ((mode buffer-listing-mode) &key)
@@ -142,18 +243,18 @@ The handlers are the ones `status-buffer' uses for its tabs."
       (:nstyle
         '("ul.list > li > a"
           :padding-right "62px")
-        `("ul.list > li:hover > a"
-          :background-color ,theme:background-color-
+        `("ul.list:not(.with-buffer-history) > li:hover > a, ul.with-buffer-history > li:hover"
+          :background-color ,theme:background-color-)
+        '("ul.list > li:hover > a, ul.list > li.current > a"
           :opacity "1")
         '("ul.list > li:hover::after"
           :background-color "transparent")
         '("ul.list > li:has(+ li:hover)::after"
           :background-color "transparent")
-        `("ul.list > li.current > a"
+        `("ul.list:not(.with-buffer-history) > li.current > a, ul.with-buffer-history > li.current"
           :background-color ,(panel-bar-background theme:theme)
           :backdrop-filter "saturate(180%) blur(20px)"
-          :-webkit-backdrop-filter "saturate(180%) blur(20px)"
-          :opacity "1")
+          :-webkit-backdrop-filter "saturate(180%) blur(20px)")
         '("ul.list > li.current > a span:first-of-type"
           :font-weight "600")
         '("ul.list > li.current::after"
@@ -199,7 +300,73 @@ The handlers are the ones `status-buffer' uses for its tabs."
           :color ,theme:primary-color))
       (render-menu 'buffer-listing-mode listing-buffer)
       (:h1 "Buffers")
-      (user-interface:to-html listing))))
+      (user-interface:to-html listing)
+      (unless (panel-buffer-p listing-buffer)
+        (:nstyle
+          '("ul.with-buffer-history"
+            :margin-left "-7px")
+          '("ul.with-buffer-history > li"
+            :display "grid"
+            :grid-template-columns "min(267px, 45%) minmax(0, 1fr)"
+            :align-items "center"
+            :border-radius "7px")
+          '("ul.with-buffer-history > li > a:hover"
+            :background-color "transparent")
+          '(".buffer-history-strip"
+            :display "grid"
+            :grid-template-columns "repeat(3, minmax(0, 1fr))"
+            :direction "rtl"
+            :gap "7px"
+            :padding-left "7px"
+            :min-width "0")
+          `(".buffer-history-thumbnail"
+            :margin "0"
+            :box-sizing "border-box"
+            :height "44px"
+            :border "1px solid" ,theme:background-color-
+            :overflow "hidden"
+            :border-radius "4px")
+          `(".buffer-history-thumbnail.placeholder"
+            :border "1px dashed" ,(format nil "color-mix(in srgb, ~a 25%, transparent)"
+                                           theme:on-background-color))
+          '("button.buffer-history-thumbnail"
+            :cursor "pointer")
+          '(".buffer-history-thumbnail img"
+            :display "block"
+            :width "100%"
+            :height "100%"
+            :object-fit "cover")
+          `(".buffer-history-thumbnail:focus-visible"
+            :outline "2px solid"
+            :outline-color ,theme:action-color
+            :outline-offset "-2px")
+          `("#buffer-history-preview"
+            :position "fixed"
+            :z-index "2"
+            :width "480px"
+            :max-width "calc(100% - 34px)"
+            :box-sizing "border-box"
+            :padding "7px"
+            :border-radius "7px"
+            :background-color ,theme:background-color
+            :box-shadow "0 7px 24px #0005"
+            :pointer-events "none")
+          '("#buffer-history-preview img"
+            :display "block"
+            :width "100%"
+            :max-height "min(360px, 42vh)"
+            :object-fit "contain")
+          `("#buffer-history-preview span"
+            :display "block"
+            :padding "7px 4px 0"
+            :font-size "11px"
+            :line-height "14px"
+            :text-align "center"
+            :overflow-wrap "anywhere"
+            :color ,theme:primary-color))
+        (:div :id "buffer-history-preview" :hidden t
+          (:img :alt "")
+          (:span))))))
 
 (define-buffer-panel buffer-listing-panel (:title "Buffers")
   "Panel that lists the open buffers."

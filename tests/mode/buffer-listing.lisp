@@ -46,6 +46,7 @@
           (assert-true (< (search "Alpha" html)
                           (search "Beta" html)
                           (search "Gamma" html)))
+          (assert-false (search "buffer-history-strip" html))
           (assert-eq 1 (current-count html))
           (assert-true (search "Alpha" (current-row html)))
           (assert-true (search "aria-current=true" (current-row html)))

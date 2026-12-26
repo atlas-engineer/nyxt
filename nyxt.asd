@@ -122,7 +122,7 @@
                 :depends-on ("Core" "panel")
                 :components
                 ((:file "input-edit")
-                 (:file "buffer-listing")
+                 (:file "buffer-listing" :depends-on ("history"))
                  (:file "message")
                  (:file "passthrough")
                  (:file "document" :depends-on ("passthrough" "history"))
