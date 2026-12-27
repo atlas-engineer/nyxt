@@ -85,6 +85,8 @@
                     (< (abs (- (nyxt:ffi-buffer-zoom-ratio buffer) start)) 0.05))
                   :description "the previous zoom")
       (nyxt/mode/document:zoom-page buffer)
+      (wait-until (lambda () (> (nyxt:ffi-buffer-zoom-ratio buffer) start))
+                  :description "the zoom before reset")
       (nyxt/mode/document:reset-page-zoom buffer)
       (wait-until (lambda ()
                     (< (abs (- (nyxt:ffi-buffer-zoom-ratio buffer) 1.0)) 0.05))

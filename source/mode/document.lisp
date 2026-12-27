@@ -373,8 +373,8 @@ The amount scrolled is determined by the buffer's `horizontal-scroll-distance'."
            (zoom-ratio-step buffer))))
 
 (define-command reset-page-zoom (buffer)
-  "Reset BUFFER zoom to 0."
-  (setf (ffi-buffer-zoom-ratio buffer) 0.0))
+  "Reset BUFFER zoom to 100%."
+  (setf (ffi-buffer-zoom-ratio buffer) 1.0))
 
 (define-class heading ()
   ((inner-text "" :documentation "The inner text of the heading within the document.")
