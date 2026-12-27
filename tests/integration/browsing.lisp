@@ -21,6 +21,24 @@
     (assert-equality #'same-url-p (home-url) (current-url))
     (assert-true (search "Gazette" (nyxt:title (current-page))))))
 
+(define-test reopen-an-internal-page-from-execute-command ()
+  (with-page ((home-url) "Gazette" :page-title "Gazette")
+    (let* ((origin (current-page))
+           (listing (nyxt/mode/history:list-history)))
+      (wait-for-text "History" :buffer listing)
+      (nyxt:set-current-buffer origin)
+      (drive-prompts
+       (lambda () (nyxt:execute-command origin))
+       (list (lambda (prompt)
+               (accept-prompt prompt
+                              :input "list-history"
+                              :suggestion-p
+                              (lambda (command)
+                                (eq (nyxt:name command) 'nyxt/mode/history:list-history))))))
+      (wait-until (lambda () (eq listing (current-page)))
+                  :description "the reopened history page")
+      (assert-eq listing (current-page)))))
+
 (define-test status-bar-shows-the-open-pages ()
   (with-page ((home-url) "The lighthouse keeper" :page-title "Gazette")
     (let ((status (nyxt:status-buffer (nyxt:current-window))))
