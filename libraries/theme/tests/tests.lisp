@@ -12,6 +12,17 @@
                                :action-color "#37A8E4")
   "Dummy theme for testing.")
 
+(define-test color-rgb-bytes ()
+  (assert-equal '(0 0 0) (theme:color-rgb-bytes "black"))
+  (assert-equal '(255 255 255) (theme:color-rgb-bytes " White "))
+  (assert-equal '(170 187 51) (theme:color-rgb-bytes "#aB3"))
+  (assert-equal '(55 168 228) (theme:color-rgb-bytes "#37A8E4"))
+  (assert-equal '(0 128 255) (theme:color-rgb-bytes "rgb(0, 128, 255)"))
+  (assert-false (theme:color-rgb-bytes "#12345"))
+  (assert-false (theme:color-rgb-bytes "#abc8"))
+  (assert-false (theme:color-rgb-bytes "currentColor"))
+  (assert-false (theme:color-rgb-bytes nil)))
+
 (define-test fallback-colors ()
   (assert-string= "white" (theme:background-color- *theme*))
   (assert-string= "white" (theme:background-color+ *theme*))

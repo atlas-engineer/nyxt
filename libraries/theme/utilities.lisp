@@ -3,6 +3,22 @@
 
 (in-package :theme)
 
+(serapeum:-> color-rgb-bytes ((or null string)) (values list &optional))
+(export-always 'color-rgb-bytes)
+(defun color-rgb-bytes (color)
+  "Return the red, green, and blue bytes of COLOR, or NIL if it is unreadable or not opaque."
+  (when color
+    (let ((rgb (handler-case
+                   (cl-colors-ng:as-rgb (string-trim '(#\Space #\Tab #\Newline #\Return #\Page)
+                                                     color)
+                                        :errorp nil)
+                 (error () nil))))
+      (when (and rgb (= (cl-colors-ng:rgb-alpha rgb) 1))
+        (flet ((channel-byte (value) (round (* 255 value))))
+          (list (channel-byte (cl-colors-ng:rgb-red rgb))
+                (channel-byte (cl-colors-ng:rgb-green rgb))
+                (channel-byte (cl-colors-ng:rgb-blue rgb))))))))
+
 (serapeum:-> relative-luminance ((or string integer cl-colors-ng:rgb cl-colors-ng:hsv))
              real)
 (defun relative-luminance (color)
