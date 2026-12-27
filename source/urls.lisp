@@ -650,7 +650,7 @@ return a boolean.  It defines an equivalence relation induced by EQ-FN-LIST.
   ;; nil, unlike the solution below.
   (every #'identity (mapcar (lambda (fn) (funcall fn url1 url2)) eq-fn-list)))
 
-(-> match-scheme (string &rest string) (function (quri:uri) boolean))
+(-> match-scheme (string &rest string) (function (url-designator) boolean))
 (export-always 'match-scheme)
 (defun match-scheme (scheme &rest other-schemes)
   "Return a predicate for URL designators matching one of SCHEME or OTHER-SCHEMES."
@@ -658,7 +658,7 @@ return a boolean.  It defines an equivalence relation induced by EQ-FN-LIST.
     (some (curry #'string= (quri:uri-scheme (url url-designator)))
           (cons scheme other-schemes))))
 
-(-> match-host (string &rest string) (function (quri:uri) boolean))
+(-> match-host (string &rest string) (function (url-designator) boolean))
 (export-always 'match-host)
 (defun match-host (host &rest other-hosts)
   "Return a predicate for URL designators matching one of HOST or OTHER-HOSTS."
@@ -677,7 +677,7 @@ return a boolean.  It defines an equivalence relation induced by EQ-FN-LIST.
                       (some (curry #'string= parsed-domain)
                             (cons domain other-domains))))))))
 
-(-> match-port (integer &rest integer) (function (quri:uri) boolean))
+(-> match-port (integer &rest integer) (function (url-designator) boolean))
 (export-always 'match-port)
 (defun match-port (port &rest other-ports)
   "Return a predicate for URL designators matching one of PORT or OTHER-PORTS."
@@ -685,7 +685,7 @@ return a boolean.  It defines an equivalence relation induced by EQ-FN-LIST.
     (some (curry #'eq (quri:uri-port (url url-designator)))
           (cons port other-ports))))
 
-(-> match-file-extension (string &rest string) (function (quri:uri) boolean))
+(-> match-file-extension (string &rest string) (function (url-designator) boolean))
 (export-always 'match-file-extension)
 (defun match-file-extension (extension &rest other-extensions)
   "Return a predicate for URL designators matching one of EXTENSION or OTHER-EXTENSIONS."
@@ -694,15 +694,15 @@ return a boolean.  It defines an equivalence relation induced by EQ-FN-LIST.
                             (or (quri:uri-path (url url-designator)) "")))
           (cons extension other-extensions))))
 
-(-> match-regex (string &rest string) (function (quri:uri) boolean))
+(-> match-regex (string &rest string) (function (url-designator) boolean))
 (export-always 'match-regex)
 (defun match-regex (regex &rest other-regex)
   "Return a predicate for URL designators matching one of REGEX or OTHER-REGEX."
   (lambda (url-designator)
-    (some (rcurry #'cl-ppcre:scan (render-url (url url-designator)))
-          (cons regex other-regex))))
+    (not (null (some (rcurry #'cl-ppcre:scan (render-url (url url-designator)))
+                     (cons regex other-regex))))))
 
-(-> match-url (string &rest string) (function (quri:uri) boolean))
+(-> match-url (string &rest string) (function (url-designator) boolean))
 (export-always 'match-url)
 (defun match-url (one-url &rest other-urls)
   "Return a predicate for URLs exactly matching ONE-URL or OTHER-URLS."
