@@ -94,7 +94,7 @@ When NIL, Nyxt keybindings handle them. `toggle-terminal-keys' switches this.")
    (columns 80 :export nil :documentation "Viewport width in cells.")
    (rows 24 :export nil :documentation "Viewport height in cells.")
    (frame-octets nil :export nil :documentation "Reusable frame storage.")
-   (last-cursor nil :export nil :documentation "Last live cursor column, row and visibility.")
+   (last-cursor nil :export nil :documentation "Last live cursor cell, or NIL when hidden.")
    (foreground-name nil :export nil :documentation "Last foreground program.")
    (title-from-program-p nil :type boolean :export nil :documentation "Program supplied a title.")
    (last-program-title "" :export nil :documentation "Last title read from the emulator.")
@@ -234,7 +234,7 @@ A blank TEXT names the terminal itself."
         (aref octets (+ offset 1)) (second color)
         (aref octets (+ offset 2)) (third color)))
 
-(defmethod pack-row ((mode terminal-mode) octets offset cursor-x foreground background cursor-color)
+(defmethod pack-row ((mode terminal-mode) octets offset foreground background)
   "Pack the current row as codepoint, foreground RGB, flags, background RGB and padding."
   (let ((cells (cl-libghostty:row-cells-load (row-iterator mode) (row-cells mode)))
         (previous 32))
@@ -252,8 +252,6 @@ A blank TEXT names the terminal itself."
                           (if (plusp (length text)) (char-code (char text 0)) 32))))))
         (when (logtest flags cl-libghostty:+style-inverse+)
           (rotatef fore back))
-        (when (eql x cursor-x)
-          (setf fore background back cursor-color))
         (put-u32 octets offset code)
         (write-rgb octets (+ offset 4) fore)
         (write-rgb octets (+ offset 8) back)
@@ -265,7 +263,7 @@ A blank TEXT names the terminal itself."
         (incf offset +cell-size+)))))
 
 (defmethod write-frame-header ((mode terminal-mode) octets cursor tracking)
-  "The live cursor and mouse fields hold viewport-relative cell indices in copy mode."
+  "Both cursors use viewport-relative cell indices. A mark replaces mouse tracking in copy mode."
   (put-u16 octets 0 (columns mode))
   (put-u16 octets 2 (rows mode))
   (if-let ((copy (active-copy-mode mode)))
@@ -276,10 +274,9 @@ A blank TEXT names the terminal itself."
       (put-u32 octets 12 (if (copy-anchor copy)
                              (alex:clamp (- (copy-anchor copy) base) 0 last-cell)
                              -1)))
-    (destructuring-bind (x y visible-p) cursor
-      (put-u16 octets 4 (or x #xffff))
-      (put-u16 octets 6 (or y #xffff))
-      (setf (aref octets 8) (if visible-p 1 0))
+    (progn
+      (put-u32 octets 4 (or cursor -1))
+      (setf (aref octets 8) (if cursor 1 0))
       (put-u16 octets 12 tracking))))
 
 (defmethod pack-frame ((mode terminal-mode) changed-rows &optional cursor tracking)
@@ -300,8 +297,7 @@ A blank TEXT names the terminal itself."
       (let* ((state (render-state mode))
              (iterator (cl-libghostty:row-iterator-load state (row-iterator mode)))
              (foreground (or (cl-libghostty:render-foreground state) '(255 255 255)))
-             (background (or (cl-libghostty:render-background state) '(0 0 0)))
-             (cursor-color (theme-color-rgb #'theme:action-color '(55 168 228))))
+             (background (or (cl-libghostty:render-background state) '(0 0 0))))
         (loop while (cl-libghostty:row-next iterator)
               for y = (cl-libghostty:row-viewport-y iterator)
               when (and (<= 0 y (1- (rows mode))) (or full-p (member y changed-rows)))
@@ -310,22 +306,17 @@ A blank TEXT names the terminal itself."
                      (incf offset 4)
                      (incf written))
                    (pack-row mode octets (if full-p (+ +header-size+ (* y stride)) offset)
-                             (and (third cursor) (eql y (second cursor)) (first cursor))
-                             foreground background cursor-color)
+                             foreground background)
                    (incf offset stride))))
     (unless full-p
       (setf (aref octets 9) 1)
       (put-u16 octets 10 written))
     (if full-p needed offset)))
 
-(defmethod changed-rows ((mode terminal-mode) cursor)
-  "Include both cursor rows: moving the block cursor need not dirty any cells."
+(defmethod changed-rows ((mode terminal-mode))
+  "Use only Ghostty's dirty rows. A vertical cursor move can dirty both rows."
   (let* ((iterator (cl-libghostty:row-iterator-load (render-state mode) (row-iterator mode)))
          (rows (loop for y = (cl-libghostty:row-next-dirty iterator) while y collect y)))
-    (unless (equal cursor (last-cursor mode))
-      (dolist (position (list (last-cursor mode) cursor))
-        (when (and (third position) (second position))
-          (pushnew (second position) rows))))
     (if (> (length rows) (max 1 (floor (rows mode) 2))) :full rows)))
 
 (defmethod prepare-frame ((mode terminal-mode) request)
@@ -334,13 +325,15 @@ A blank TEXT names the terminal itself."
       (pack-frame mode (when (eq request :full) :full))
       (let* ((state (render-state mode))
              (dirty (cl-libghostty:render-state-update state (screen mode)))
-             (cursor (multiple-value-list (cl-libghostty:render-cursor state)))
+             (cursor (multiple-value-bind (x y visible-p) (cl-libghostty:render-cursor state)
+                       (when (and visible-p x y)
+                         (+ x (* y (columns mode))))))
              (tracking (cl-libghostty:mouse-tracking-mode (screen mode)))
-             (full-p (or (eq request :full) (eq dirty :full))))
-        (when (or full-p (eq dirty :partial)
-                  (/= tracking (mouse-tracking mode))
-                  (not (equal cursor (last-cursor mode))))
-          (prog1 (pack-frame mode (if full-p :full (changed-rows mode cursor)) cursor tracking)
+             (changes (cond ((or (eq request :full) (eq dirty :full)) :full)
+                            ((eq dirty :partial) (changed-rows mode)))))
+        (when (or changes (/= tracking (mouse-tracking mode))
+                  (not (eql cursor (last-cursor mode))))
+          (prog1 (pack-frame mode changes cursor tracking)
             (cl-libghostty:render-state-clean state)
             (setf (last-cursor mode) cursor
                   (mouse-tracking mode) tracking)
@@ -1019,7 +1012,11 @@ layout(location = 3) in vec3 bg;
 layout(location = 4) in float style;
 uniform vec2 grid;
 uniform ivec2 selection;
-uniform int copyCursor;
+uniform int cursorCell;
+uniform vec3 cursorFg;
+uniform vec3 cursorBg;
+uniform vec3 selectionFg;
+uniform vec3 selectionBg;
 uniform vec2 atlasGrid;
 uniform vec2 atlasInset;
 out vec2 vUv;
@@ -1042,11 +1039,15 @@ void main() {
   vec2 local = mix(atlasInset, vec2(1.0) - atlasInset, corner);
   vUv = (origin + local) / atlasGrid;
   vCorner = corner;
-  vFg = fg;
-  vBg = id >= selection.x && id <= selection.y ? vec3(0.2, 0.6, 1.0) : bg;
-  if (id == copyCursor) {
-    vFg = vec3(0.08);
-    vBg = vec3(1.0, 0.74, 0.18);
+  if (id == cursorCell) {
+    vFg = cursorFg;
+    vBg = cursorBg;
+  } else if (id >= selection.x && id <= selection.y) {
+    vFg = selectionFg;
+    vBg = selectionBg;
+  } else {
+    vFg = fg;
+    vBg = bg;
   }
   vStyle = style;
 }
@@ -1075,12 +1076,18 @@ void main() {
 }
 ")
 
+(-> shader-color (function list) (values cons &optional))
+(defun shader-color (reader fallback)
+  "Return a Parenscript array of normalized RGB components for a theme color."
+  (cons 'ps:array (mapcar (lambda (byte) (/ byte 255.0)) (theme-color-rgb reader fallback))))
+
 (defmethod install-vt-ui ((mode terminal-mode))
   "Load the WebGL renderer into MODE's buffer."
   (let* ((buffer (buffer mode))
          (size (font-size mode))
          (family (or (theme:monospace-font-family (theme *browser*)) "DejaVu Sans Mono"))
          (face (string-trim '(#\Space #\Tab #\") (first (str:split "," family))))
+         (foreground (theme-color-rgb #'theme:on-background-color '(0 0 0)))
          (background (theme-color-rgb #'theme:background-color '(248 248 248))))
     (ps-eval :async t :buffer buffer
       ((lambda ()
@@ -1091,9 +1098,9 @@ void main() {
                                                                      preserve-drawing-buffer t))))
                 (cols 0) (rows 0) (device-cell-w 8) (device-cell-h 18)
                 (sent-size "") (frames 0)
-                (copy-cursor -1) (anchor -1) (extent -1)
+                (cursor-cell -1) (copying ps:false) (anchor -1) (extent -1)
                 (dragging ps:false) (tracking 0) (pressed 0)
-                (grid-location nil) (selection-location nil) (copy-cursor-location nil)
+                (grid-location nil) (selection-location nil) (cursor-location nil)
                 (screen-codes nil) (cell-size (ps:lisp +cell-size+))
                 (header-size (ps:lisp +header-size+))
                 (sheet (ps:chain document (create-element "canvas")))
@@ -1246,6 +1253,9 @@ void main() {
              (ps:chain gl (vertex-attrib-pointer index size type normalized cell-size offset))
              (ps:chain gl (vertex-attrib-divisor index 1)))
 
+           (defun set-color (program name rgb)
+             (ps:chain gl (uniform3fv (ps:chain gl (get-uniform-location program name)) rgb)))
+
            (defun init-gl ()
              (let* ((program (ps:chain gl (create-program)))
                     (quad (ps:new (-float32-array (array 0 0 1 0 0 1 0 1 1 0 1 1))))
@@ -1261,8 +1271,16 @@ void main() {
                (ps:chain gl (use-program program))
                (setf grid-location (ps:chain gl (get-uniform-location program "grid"))
                      selection-location (ps:chain gl (get-uniform-location program "selection"))
-                     copy-cursor-location (ps:chain gl (get-uniform-location program "copyCursor"))
+                     cursor-location (ps:chain gl (get-uniform-location program "cursorCell"))
                      atlas-inset-location (ps:chain gl (get-uniform-location program "atlasInset")))
+               (set-color program "cursorFg"
+                          (ps:lisp (shader-color #'theme:on-action-color background)))
+               (set-color program "cursorBg"
+                          (ps:lisp (shader-color #'theme:action-color foreground)))
+               (set-color program "selectionFg"
+                          (ps:lisp (shader-color #'theme:on-highlight-color background)))
+               (set-color program "selectionBg"
+                          (ps:lisp (shader-color #'theme:highlight-color foreground)))
                (ps:chain gl (uniform2f (ps:chain gl (get-uniform-location program "atlasGrid"))
                                        atlas-cols atlas-rows))
                (ps:chain gl (clear-color (ps:lisp (/ (first background) 255.0))
@@ -1297,7 +1315,7 @@ void main() {
                      (height (* rows device-cell-h)))
                  (ps:chain gl (viewport 0 (- (ps:@ canvas height) height) width height)))
                (ps:chain gl (uniform2f grid-location cols rows))
-               (ps:chain gl (uniform1i copy-cursor-location copy-cursor))
+               (ps:chain gl (uniform1i cursor-location cursor-cell))
                (ps:chain gl (uniform2i selection-location (min anchor extent)
                                        (if (or (< anchor 0) (= anchor extent))
                                            -1 (max anchor extent))))
@@ -1352,12 +1370,13 @@ void main() {
                ;; A patch belongs only to the full grid it follows.
                (when (and partial (or (/= cols n-cols) (/= rows n-rows) (not screen-codes)))
                  (return-from paint-frame))
-               (if (= (ps:chain view (get-uint8 8)) 2)
-                   (setf copy-cursor (ps:chain view (get-uint32 4 t))
-                         anchor (ps:chain view (get-int32 12 t))
-                         extent copy-cursor tracking 0 pressed 0 dragging ps:false)
+               (setf cursor-cell (ps:chain view (get-int32 4 t))
+                     copying (= (ps:chain view (get-uint8 8)) 2))
+               (if copying
+                   (setf anchor (ps:chain view (get-int32 12 t))
+                         extent cursor-cell tracking 0 pressed 0 dragging ps:false)
                    (progn
-                     (setf copy-cursor -1 tracking (ps:chain view (get-uint16 12 t)))
+                     (setf tracking (ps:chain view (get-uint16 12 t)))
                      (unless dragging (setf anchor -1 extent -1))))
                (setf (ps:@ canvas style cursor) (if tracking "default" "text"))
                (if partial
@@ -1461,7 +1480,7 @@ void main() {
                     (y (floor (/ (ps:@ point y) device-cell-h))))
                (+ (max 0 (min x (1- cols))) (* cols (max 0 (min y (1- rows)))))))
            (defun copy-selection ()
-             (when (and (< copy-cursor 0) (/= anchor extent))
+             (when (and (not copying) (/= anchor extent))
                (send "copy" (ps:+ "&from=" (min anchor extent) "&to=" (max anchor extent)))))
            (defun report-mouse (event action button)
              (let ((point (pointer-position event)))
@@ -1471,7 +1490,7 @@ void main() {
            (defun application-mouse-p (event)
              (and tracking (not (ps:@ event shift-key))))
            (defun on-down (event)
-             (when (and (< copy-cursor 0) (> cols 0) (<= (ps:@ event button) 2))
+             (when (and (not copying) (> cols 0) (<= (ps:@ event button) 2))
                (ps:chain event (prevent-default))
                (ps:chain canvas (focus))
                (ps:chain canvas (set-pointer-capture (ps:@ event pointer-id)))
