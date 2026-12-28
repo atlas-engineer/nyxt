@@ -1455,16 +1455,13 @@ requested.  When the first word of `data' matches the `shortcut' of a
     (lambda (suggestions source input)
       (declare (ignore suggestions source))
       (let ((query (make-instance 'url-or-query :data input)))
-        (if (and (eq :search-query (kind query))
-                 (search-engine-suggestions-p *browser*))
-            (progn
-              (sleep 0.15)
-              (or (remove (search-query query)
-                          (search-suggestions query)
-                          :key #'search-query
-                          :test #'string-equal)
-                  '()))
-            '()))))
+        (when (and (eq :search-query (kind query))
+                   (search-engine-suggestions-p *browser*))
+          (sleep 0.15)
+          (remove (search-query query)
+                  (search-suggestions query)
+                  :key #'search-query
+                  :test #'string-equal)))))
    (prompter:filter nil))
   (:export-class-name-p t)
   (:metaclass user-class)

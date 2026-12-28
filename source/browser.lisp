@@ -274,7 +274,7 @@ prevents otherwise.")
 (export-always 'ensure-history-loaded)
 (defun ensure-history-loaded (browser)
   "Replace BROWSER's `history-vector' with the contents of `history-file'."
-  (let ((stored (or (files:content (history-file browser)) '())))
+  (let ((stored (files:content (history-file browser))))
     (bt:with-recursive-lock-held ((history-lock browser))
       (setf (history-vector browser)
             (make-array (length stored)
