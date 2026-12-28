@@ -84,8 +84,7 @@ the window that shows it."
 (defun buffer-history-strip (buffer listing-buffer)
   "Draw up to three saved viewports of BUFFER, newest on the right."
   (let* ((slots 3)
-         (history (find-mode buffer 'nyxt/mode/history:history-mode))
-         (snapshots (when history (nyxt/mode/history:viewport-history history slots))))
+         (visits (nyxt/mode/history:buffer-visits buffer slots :with-viewport-p t)))
     (make-instance
      'user-interface:element
      :id (format nil "buffer-history-~d" (id buffer))
@@ -93,10 +92,9 @@ the window that shows it."
      :attributes '(:aria-label "Buffer history")
      :raw (spinneret:with-html-string
             (loop repeat slots
-                  for (visit . bytes) = (pop snapshots)
                   do (spinneret:with-html
-                       (if bytes
-                           (let ((entry visit))
+                       (if-let ((entry (pop visits)))
+                           (let ((bytes (nyxt/mode/history:viewport-snapshot entry)))
                              (:button :class "buffer-history-thumbnail"
                                       :type "button"
                                       :aria-label (render-url (url entry))
@@ -534,8 +532,8 @@ The handlers are the ones `status-buffer' uses for its tabs."
   "Return BUFFER's saved viewport, or NIL."
   (or (and (web-buffer-p buffer)
            (visible-snapshot buffer))
-      (when-let ((mode (find-mode buffer 'nyxt/mode/history:history-mode)))
-        (cdr (first (nyxt/mode/history:viewport-history mode 1))))))
+      (when-let ((visit (first (nyxt/mode/history:buffer-visits buffer 1 :with-viewport-p t))))
+        (nyxt/mode/history:viewport-snapshot visit))))
 
 (defun buffer-grid-selection (mode buffers)
   "Keep the selected buffer, falling back to the most recently shown tab."

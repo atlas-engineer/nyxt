@@ -40,11 +40,15 @@
           (funcall receive bytes)
           (assert-false (nyxt/mode/history:viewport-snapshot next-visit))
           (assert-eq bytes (nyxt/mode/history:viewport-snapshot visit))
-          (assert-eq bytes (nyxt/mode/history:viewport-snapshot mode entry))
-          (assert-equal (list (cons visit bytes))
-                        (nyxt/mode/history:viewport-history mode 1))
+          (assert-equal (list next-visit) (nyxt/mode/history:buffer-visits buffer 1))
+          (assert-equal (list visit)
+                        (nyxt/mode/history:buffer-visits buffer 1 :with-viewport-p t))
           (funcall *load-viewport-receiver* #(23 59))
-          (assert-eq next-visit (caar (nyxt/mode/history:viewport-history mode 1)))
+          (assert-eql 2 (nyxt/mode/history:viewport-revision mode))
+          (assert-equal (list next-visit)
+                        (nyxt/mode/history:buffer-visits buffer 1 :with-viewport-p t))
+          (assert-equal (list next-visit visit)
+                        (nyxt/mode/history:buffer-visits buffer 2 :with-viewport-p t))
           (assert-eq bytes (nyxt/mode/history:viewport-snapshot visit)))))))
 
 (define-test snapshot-urls-address-exact-bytes ()
@@ -126,7 +130,8 @@
     (assert-true (fboundp 'nyxt/mode/history:toggle-history-panel))))
 
 (define-test buffer-history-panel-follows-the-current-buffer ()
-  (let* ((*browser* (make-instance 'browser
+  (let* ((nyxt::*setf-handlers* (sera:dict))
+         (*browser* (make-instance 'browser
                                    :history-file
                                    (make-instance 'history-file
                                                   :profile (make-instance 'files:virtual-profile))))
@@ -154,8 +159,7 @@
         (assert-true (search "Alpha" (page)))
         (assert-false (search "Beta" (page)))
         (assert-eq 2 (length (history-vector *browser*)))
-        (setf (slot-value window 'buffer) beta)
-        (nyxt/mode/history::render-buffer-history mode)
+        (setf (buffer window) beta)
         (assert-true (search "Beta" (page)))
         (assert-false (search "Alpha" (page)))
         (nyxt/mode/history::add-url-to-history

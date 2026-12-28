@@ -14,9 +14,10 @@
     :writer nil
     :export t
     :documentation "The metadata shared with global history.")
-   (visit-viewport
+   (viewport-snapshot
     nil
     :type (maybe vector)
+    :export t
     :documentation "The load-time WebP, or NIL if no capture succeeded."))
   (:export-class-name-p t)
   (:documentation "A buffer-local visit and its optional viewport."))
@@ -83,12 +84,26 @@ buffer history panel.")
   (find-if (rcurry #'str:starts-with? (render-url url))
            (history-blocklist mode)))
 
-(-> history-stamp (history-entry) list)
+(export-always 'buffer-visits)
+(-> buffer-visits (buffer integer &key (:with-viewport-p boolean)) list)
+(defun buffer-visits (buffer limit &key with-viewport-p)
+  "Return up to LIMIT visits recorded in BUFFER, newest first.
+With WITH-VIEWPORT-P, count only visits with a saved viewport."
+  (when-let ((mode (and *browser* (find-mode buffer 'history-mode))))
+    (bt:with-recursive-lock-held ((nyxt::history-lock *browser*))
+      (loop with visits = (visits mode)
+            for index downfrom (1- (length visits)) to 0
+            for visit = (aref visits index)
+            while (plusp limit)
+            when (or (not with-viewport-p) (viewport-snapshot visit))
+              collect visit and do (decf limit)))))
+
+(-> history-stamp ((or history-entry history-visit)) list)
 (defun history-stamp (entry)
   "Return the parts of ENTRY the list shows."
   (list (title entry) (render-url (url entry))))
 
-(-> history-row (history-entry buffer) t)
+(-> history-row ((or history-entry history-visit) buffer) t)
 (defun history-row (entry page)
   "Return a row for ENTRY: its title and its address.
 A panel row loads the address in the page beside PAGE."
@@ -128,46 +143,63 @@ A panel row loads the address in the page beside PAGE."
   "Mode for the `list-history' page."
   ((entry-limit
     100
-    :type integer
-    :documentation "How many entries `list-history' shows.")
+    :documentation "Maximum number of entries in the list.")
    (listing
-    (make-instance 'user-interface:dynamic-element
-                   :tag :p
-                   :html-class "empty"
-                   :text "No history."
-                   :item-key #'history-stamp)
+    (make-instance 'user-interface:dynamic-element :item-key #'history-stamp)
     :export nil
-    :documentation "The list shown on `list-history'.
-A `user-interface:dynamic-element'."))
+    :documentation "The list of history entries or buffer visits."))
   (:toggler-command-p nil))
+
+(define-mode buffer-history-listing-mode (history-listing-mode)
+  "Mode for the `list-buffer-history' panel."
+  ()
+  (:toggler-command-p nil))
+
+(-> listed-buffer (buffer-history-listing-mode) (maybe buffer))
+(defun listed-buffer (mode)
+  "Return the buffer beside MODE's panel or the listing buffer itself."
+  (when-let ((page (buffer mode)))
+    (if (panel-buffer-p page)
+        (buffer-beside-panel page)
+        (unless (dead-buffer-p page) page))))
+
+(defmethod history-items ((mode history-listing-mode))
+  (recent-history-entries (entry-limit mode) *browser*))
+
+(defmethod history-items ((mode buffer-history-listing-mode))
+  (when-let ((buffer (listed-buffer mode)))
+    (buffer-visits buffer (entry-limit mode))))
 
 (-> render-history (history-listing-mode) t)
 (defun render-history (mode)
-  "Show the recent history in MODE.
-The list element keeps a row it has already built."
+  "Show the recent history in MODE, reusing unchanged rows."
   (let ((page (buffer mode))
         (element (listing mode)))
-    (when (and *browser* page element (not (dead-buffer-p page)))
-      (user-interface:batch (element)
-        (setf (user-interface:items element)
-              (recent-history-entries (entry-limit mode) *browser*))
-        (if (plusp (length (user-interface:items element)))
-            (setf (user-interface:tag element) :ul
-                  (user-interface:html-class element) "list"
-                  (user-interface:text element) nil)
-            (setf (user-interface:tag element) :p
-                  (user-interface:html-class element) "empty"
-                  (user-interface:text element) "No history."))))))
+    (when (and *browser* page (not (dead-buffer-p page)))
+      (let ((items (history-items mode)))
+        (user-interface:batch (element)
+          (setf (user-interface:items element) items
+                (user-interface:tag element) (if items :ul :p)
+                (user-interface:html-class element) (if items "list" "empty")
+                (user-interface:text element) (unless items "No history.")))))))
 
-(defmethod enable ((mode history-listing-mode) &key)
-  "Keep MODE's list in step with browsing history."
-  (setf (user-interface:template (listing mode))
-        (lambda (entry)
-          (history-row entry (buffer mode))))
+(defmethod watch-history ((mode history-listing-mode))
   (define-setf-handler history-file history-revision mode
     (lambda (file)
       (when (and *browser* (eq file (history-file *browser*)))
+        (render-history mode)))))
+
+(defmethod watch-history ((mode buffer-history-listing-mode))
+  (define-setf-handler history-mode visit-revision mode
+    (lambda (history)
+      (when (eq (buffer history) (listed-buffer mode))
         (render-history mode))))
+  (follow-window-buffer mode #'render-history))
+
+(defmethod enable ((mode history-listing-mode) &key)
+  (setf (user-interface:template (listing mode))
+        (lambda (entry) (history-row entry (buffer mode))))
+  (watch-history mode)
   (render-history mode))
 
 (defmethod disable ((mode history-listing-mode) &key)
@@ -180,41 +212,36 @@ A value that is not an integer, or not its decimal text, counts as 100."
   (handler-case (if (integerp value) value (parse-integer value))
     (error () 100)))
 
-(define-internal-page-command-global list-history (&key (limit 100))
-    (buffer "*History list*" 'nyxt/mode/history:history-listing-mode)
-  "Display the most recent browsing history entries up to LIMIT."
-  (let ((mode (find-mode buffer 'history-listing-mode)))
+(-> history-page (history-listing-mode t string) string)
+(defun history-page (mode limit title)
+  (let ((buffer (buffer mode))
+        (listing (listing mode)))
     (setf (entry-limit mode) (history-limit limit))
     (render-history mode)
-    (let ((listing (listing mode)))
-      (user-interface:connect listing buffer)
-      (spinneret:with-html-string
-        (:nstyle
-          `("p.empty"
-            :margin "0"
-            :font-size "17px"
-            :line-height "24px"
-            :color ,theme:primary-color))
-        (render-menu 'history-mode buffer)
-        (:h1 "History")
-        (user-interface:to-html listing)))))
+    (user-interface:connect listing buffer)
+    (spinneret:with-html-string
+      (render-menu 'history-mode buffer)
+      (:h1 title)
+      (user-interface:to-html listing))))
+
+(define-internal-page-command-global list-history (&key (limit 100))
+    (buffer "*History list*" 'history-listing-mode)
+  "Display the most recent browsing history entries up to LIMIT."
+  (history-page (find-mode buffer 'history-listing-mode) limit "History"))
 
 (define-buffer-panel history-panel (:title "History")
   "Panel that lists recent history."
   (ffi-buffer-load panel (quri:uri (nyxt-url 'list-history))))
 
-(-> buffer-visits (buffer integer) list)
-(export-always 'buffer-visits)
-(defun buffer-visits (buffer limit)
-  "Return the LIMIT most recent `history-visit' objects BUFFER recorded, newest first."
-  (let ((mode (find-mode buffer 'history-mode)))
-    (if (and mode *browser*)
-        (bt:with-recursive-lock-held ((nyxt::history-lock *browser*))
-          (let* ((visits (visits mode))
-                 (end (length visits)))
-            (loop for index downfrom (1- end) to (max 0 (- end limit))
-                  collect (aref visits index))))
-        '())))
+(define-internal-page list-buffer-history (&key (limit 100))
+    (:title "Buffer history"
+     :page-mode 'buffer-history-listing-mode)
+  "List the visits recorded in the current buffer."
+  (history-page (find-mode %buffer% 'buffer-history-listing-mode) limit "Buffer history"))
+
+(define-buffer-panel buffer-history-panel (:title "Buffer history")
+  "Panel that lists the current buffer's history."
+  (ffi-buffer-load panel (quri:uri (nyxt-url 'list-buffer-history))))
 
 (defvar *snapshot-paths* (tg:make-weak-hash-table :test 'eq :weakness :key))
 (defvar *snapshots-by-path* (tg:make-weak-hash-table :test 'equal :weakness :value))
@@ -374,103 +401,6 @@ Add BUFFER's address if its title repeats among the sources for BUFFERS."
     (jump-to-history origin (cons origin (remove origin (buffer-list)))
                      "Jump to buffers history" "No open buffer has history.")))
 
-(define-mode buffer-history-listing-mode ()
-  "Mode for the `list-buffer-history' panel."
-  ((entry-limit
-    100
-    :type integer
-    :documentation "How many visits `list-buffer-history' shows.")
-   (listing
-    (make-instance 'user-interface:dynamic-element
-                   :tag :p
-                   :html-class "empty"
-                   :text "No history."
-                   :item-key #'history-stamp)
-    :export nil
-    :documentation "The list shown on `list-buffer-history'.
-A `user-interface:dynamic-element'."))
-  (:toggler-command-p nil))
-
-(-> listed-buffer (buffer-history-listing-mode) (maybe buffer))
-(defun listed-buffer (mode)
-  "Return the buffer whose visits MODE shows.
-A panel shows the page beside it. Another buffer shows itself."
-  (let ((page (buffer mode)))
-    (when page
-      (if (panel-buffer-p page)
-          (when-let* ((window (window page))
-                      (current (buffer window)))
-            (when (and (not (eq current page))
-                       (not (panel-buffer-p current))
-                       (not (dead-buffer-p current)))
-              current))
-          (unless (dead-buffer-p page)
-            page)))))
-
-(-> render-buffer-history (buffer-history-listing-mode) t)
-(defun render-buffer-history (mode)
-  "Show the current buffer's visits in MODE.
-The list element keeps a row it has already built."
-  (let ((page (buffer mode))
-        (element (listing mode))
-        (source (listed-buffer mode)))
-    (when (and *browser* page element (not (dead-buffer-p page)))
-      (user-interface:batch (element)
-        (setf (user-interface:items element)
-              (if source
-                  (mapcar #'visit-entry (buffer-visits source (entry-limit mode)))
-                  '()))
-        (if (plusp (length (user-interface:items element)))
-            (setf (user-interface:tag element) :ul
-                  (user-interface:html-class element) "list"
-                  (user-interface:text element) nil)
-            (setf (user-interface:tag element) :p
-                  (user-interface:html-class element) "empty"
-                  (user-interface:text element) "No history."))))))
-
-(defmethod enable ((mode buffer-history-listing-mode) &key)
-  "Keep MODE's list in step with the page beside it."
-  (setf (user-interface:template (listing mode))
-        (lambda (entry)
-          (history-row entry (buffer mode))))
-  (define-setf-handler history-mode visit-revision mode
-    (lambda (history)
-      (when (eq history (find-mode (listed-buffer mode) 'history-mode))
-        (render-buffer-history mode))))
-  (define-setf-handler window buffer mode
-    (lambda (window)
-      (when (and (buffer mode)
-                 (eq window (window (buffer mode))))
-        (render-buffer-history mode))))
-  (render-buffer-history mode))
-
-(defmethod disable ((mode buffer-history-listing-mode) &key)
-  (user-interface:disconnect (listing mode)))
-
-(define-internal-page list-buffer-history (&key (limit 100))
-    (:title "Buffer history"
-     :page-mode 'buffer-history-listing-mode)
-  "List the visits recorded in the current buffer."
-  (let ((mode (find-mode %buffer% 'buffer-history-listing-mode)))
-    (setf (entry-limit mode) (history-limit limit))
-    (render-buffer-history mode)
-    (let ((listing (listing mode)))
-      (user-interface:connect listing %buffer%)
-      (spinneret:with-html-string
-        (:nstyle
-          `("p.empty"
-            :margin "0"
-            :font-size "17px"
-            :line-height "24px"
-            :color ,theme:primary-color))
-        (render-menu 'history-mode %buffer%)
-        (:h1 "Buffer history")
-        (user-interface:to-html listing)))))
-
-(define-buffer-panel buffer-history-panel (:title "Buffer history")
-  "Panel that lists the current buffer's history."
-  (ffi-buffer-load panel (quri:uri (nyxt-url 'list-buffer-history))))
-
 (defmethod add-url-to-history (url (mode history-mode) &key (title ""))
   "Record URL in MODE's `visits' and in global history. Return the new visit."
   (unless (blocked-p url mode)
@@ -490,37 +420,10 @@ The list element keeps a row it has already built."
 (defun save-viewport-snapshot (mode visit bytes)
   (when *browser*
     (bt:with-recursive-lock-held ((nyxt::history-lock *browser*))
-      (setf (visit-viewport visit) bytes))
+      (setf (viewport-snapshot visit) bytes))
     (incf (viewport-revision mode))))
 
 (defmethod nyxt:on-signal-load-finished ((mode history-mode) url title)
   (when-let ((visit (add-url-to-history url mode :title title)))
     (setf *load-viewport-receiver* (lambda (bytes) (save-viewport-snapshot mode visit bytes))))
   url)
-
-(export-always 'viewport-snapshot)
-(defun viewport-snapshot (visit-or-mode &optional visit)
-  "Return the load-time viewport for a visit, or NIL if unavailable.
-Also accept a `history-mode' and a visit or history entry it recorded."
-  (if (typep visit-or-mode 'history-mode)
-      (when *browser*
-        (bt:with-recursive-lock-held ((nyxt::history-lock *browser*))
-          (when-let ((record (find-if (lambda (record)
-                                        (or (eq visit record) (eq visit (visit-entry record))))
-                                      (visits visit-or-mode))))
-            (visit-viewport record))))
-      (visit-viewport visit-or-mode)))
-
-(export-always 'viewport-history)
-(defun viewport-history (mode limit)
-  "Return up to LIMIT of MODE's visits with saved viewport bytes, newest first."
-  (when *browser*
-    (bt:with-recursive-lock-held ((nyxt::history-lock *browser*))
-      (let ((visits (visits mode)))
-        (loop with remaining = limit
-              for index downfrom (1- (length visits)) to 0
-              for visit = (aref visits index)
-              for bytes = (visit-viewport visit)
-              while (plusp remaining)
-              when bytes collect (cons visit bytes)
-                         and do (decf remaining))))))
