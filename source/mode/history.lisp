@@ -6,6 +6,30 @@
 
 (in-package :nyxt/mode/history)
 
+(define-class history-visit ()
+  ((visit-entry
+    (make-instance 'history-entry)
+    :type history-entry
+    :reader t
+    :writer nil
+    :export t
+    :documentation "The metadata shared with global history.")
+   (visit-viewport
+    nil
+    :type (maybe vector)
+    :documentation "The load-time WebP, or NIL if no capture succeeded."))
+  (:export-class-name-p t)
+  (:documentation "A buffer-local visit and its optional viewport."))
+
+(defmethod url ((visit history-visit))
+  (url (visit-entry visit)))
+
+(defmethod title ((visit history-visit))
+  (title (visit-entry visit)))
+
+(defmethod prompter:object-attributes ((visit history-visit) (source prompter:source))
+  (prompter:object-attributes (visit-entry visit) source))
+
 (define-mode history-mode ()
   "Mode to manage navigation history."
   ((visible-in-status-p nil)
@@ -17,11 +41,7 @@
     (make-array 0 :fill-pointer t :adjustable t)
     :type vector
     :documentation "Visits this buffer recorded, oldest first.
-A vector of `history-entry'.")
-   (viewport-snapshots
-    (make-hash-table)
-    :export nil
-    :documentation "In-memory viewport captures keyed by visit.")
+A vector of `history-visit' objects.")
    (viewport-revision
     0
     :documentation "Incremented when a visit's viewport becomes available.")
@@ -186,7 +206,7 @@ A value that is not an integer, or not its decimal text, counts as 100."
 (-> buffer-visits (buffer integer) list)
 (export-always 'buffer-visits)
 (defun buffer-visits (buffer limit)
-  "Return the LIMIT most recent visits BUFFER recorded, newest first."
+  "Return the LIMIT most recent `history-visit' objects BUFFER recorded, newest first."
   (let ((mode (find-mode buffer 'history-mode)))
     (if (and mode *browser*)
         (bt:with-recursive-lock-held ((nyxt::history-lock *browser*))
@@ -323,19 +343,19 @@ Add BUFFER's address if its title repeats among the sources for BUFFERS."
                             (or (eq (buffer window) origin) (eq (buffer window) preview))
                             (or (not prompter)
                                 (eq visit (current-suggestion-value prompter))))
-                   (let ((mode (unless (dead-buffer-p owner)
-                                 (find-mode owner 'history-mode))))
-                     (if-let ((bytes (and mode (viewport-snapshot mode visit))))
-                       (progn
-                         (unless preview
-                           (setf preview (make-instance 'history-preview-buffer
-                                                        :title "History preview" :no-hook-p t)))
-                         (unless (eq bytes shown-snapshot)
-                           (show-history-viewport preview bytes :initialize-p (null shown-snapshot))
-                           (setf shown-snapshot bytes))
-                         (unless (eq (buffer window) preview)
-                           (ffi-window-set-buffer window preview :focus nil)))
-                       (restore-page)))))))
+                   (if-let ((bytes (and (not (dead-buffer-p owner))
+                                        (find-mode owner 'history-mode)
+                                        (viewport-snapshot visit))))
+                     (progn
+                       (unless preview
+                         (setf preview (make-instance 'history-preview-buffer
+                                                      :title "History preview" :no-hook-p t)))
+                       (unless (eq bytes shown-snapshot)
+                         (show-history-viewport preview bytes :initialize-p (null shown-snapshot))
+                         (setf shown-snapshot bytes))
+                       (unless (eq (buffer window) preview)
+                         (ffi-window-set-buffer window preview :focus nil)))
+                     (restore-page))))))
       (if-let ((sources (history-sources buffers #'follow)))
         (when-let ((selection (unwind-protect
                                   (prompt1 :prompt prompt :sources sources
@@ -398,7 +418,7 @@ The list element keeps a row it has already built."
       (user-interface:batch (element)
         (setf (user-interface:items element)
               (if source
-                  (buffer-visits source (entry-limit mode))
+                  (mapcar #'visit-entry (buffer-visits source (entry-limit mode)))
                   '()))
         (if (plusp (length (user-interface:items element)))
             (setf (user-interface:tag element) :ul
@@ -452,26 +472,25 @@ The list element keeps a row it has already built."
   (ffi-buffer-load panel (quri:uri (nyxt-url 'list-buffer-history))))
 
 (defmethod add-url-to-history (url (mode history-mode) &key (title ""))
-  "Record URL in MODE's `visits' and in global history. Return the new entry."
+  "Record URL in MODE's `visits' and in global history. Return the new visit."
   (unless (blocked-p url mode)
     (let ((parsed (url url)))
       (unless (url-empty-p parsed)
-        (let ((entry (make-instance 'history-entry
-                                    :url parsed
-                                    :title (or title ""))))
+        (let* ((entry (make-instance 'history-entry :url parsed :title (or title "")))
+               (visit (make-instance 'history-visit :visit-entry entry)))
           (bt:with-recursive-lock-held ((nyxt::history-lock *browser*))
             (with-slots (history-vector history-file) *browser*
               (vector-push-extend entry history-vector)
               (setf (files:content history-file) history-vector))
-            (vector-push-extend entry (visits mode)))
+            (vector-push-extend visit (visits mode)))
           (note-history-changed)
           (incf (visit-revision mode))
-          entry)))))
+          visit)))))
 
 (defun save-viewport-snapshot (mode visit bytes)
   (when *browser*
     (bt:with-recursive-lock-held ((nyxt::history-lock *browser*))
-      (setf (gethash visit (viewport-snapshots mode)) bytes))
+      (setf (visit-viewport visit) bytes))
     (incf (viewport-revision mode))))
 
 (defmethod nyxt:on-signal-load-finished ((mode history-mode) url title)
@@ -480,23 +499,28 @@ The list element keeps a row it has already built."
   url)
 
 (export-always 'viewport-snapshot)
-(defun viewport-snapshot (mode visit)
-  "Return the load-time viewport for VISIT in MODE, or NIL if unavailable."
-  (when *browser*
-    (bt:with-recursive-lock-held ((nyxt::history-lock *browser*))
-      (gethash visit (viewport-snapshots mode)))))
+(defun viewport-snapshot (visit-or-mode &optional visit)
+  "Return the load-time viewport for a visit, or NIL if unavailable.
+Also accept a `history-mode' and a visit or history entry it recorded."
+  (if (typep visit-or-mode 'history-mode)
+      (when *browser*
+        (bt:with-recursive-lock-held ((nyxt::history-lock *browser*))
+          (when-let ((record (find-if (lambda (record)
+                                        (or (eq visit record) (eq visit (visit-entry record))))
+                                      (visits visit-or-mode))))
+            (visit-viewport record))))
+      (visit-viewport visit-or-mode)))
 
 (export-always 'viewport-history)
 (defun viewport-history (mode limit)
   "Return up to LIMIT of MODE's visits with saved viewport bytes, newest first."
   (when *browser*
     (bt:with-recursive-lock-held ((nyxt::history-lock *browser*))
-      (let ((visits (visits mode))
-            (snapshots (viewport-snapshots mode)))
+      (let ((visits (visits mode)))
         (loop with remaining = limit
               for index downfrom (1- (length visits)) to 0
               for visit = (aref visits index)
-              for bytes = (gethash visit snapshots)
+              for bytes = (visit-viewport visit)
               while (plusp remaining)
               when bytes collect (cons visit bytes)
                          and do (decf remaining))))))
