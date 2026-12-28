@@ -44,7 +44,17 @@
       (assert-string= (format nil "na~%界 and more")
                       (nyxt/mode/terminal::selection-text mode 4 18))
       (assert-string= "界" (nyxt/mode/terminal::selection-text mode 9 9))
-      (assert-string= "and" (nyxt/mode/terminal::selection-text mode 11 13)))))
+      (assert-string= "and" (nyxt/mode/terminal::selection-text mode 11 13))))
+  (with-terminal-screen (mode screen)
+    (nyxt/mode/terminal::feed-octets
+     mode (babel:string-to-octets (format nil "a~C[8mXYZ~C[0mb~C~%1234567界!"
+                                          #\Escape #\Escape #\Return)
+                                   :encoding :utf-8))
+    (bt:with-lock-held ((nyxt/mode/terminal::lock mode))
+      (cl-libghostty:render-state-update (nyxt/mode/terminal::render-state mode) screen)
+      (assert-string= "a   b" (nyxt/mode/terminal::selection-text mode 0 7))
+      (assert-string= "1234567" (nyxt/mode/terminal::selection-text mode 8 15))
+      (assert-string= "1234567界!" (nyxt/mode/terminal::selection-text mode 8 18)))))
 
 (defun press-terminal-keys (buffer &rest keys)
   "Run the commands bound to KEYS synchronously, with Nyxt's command arguments."
@@ -237,9 +247,13 @@
                    (keymaps:lookup-key "y" (current-keymaps buffer)))
         (press-terminal-keys buffer "v" "pageup" "v" "M->" "pagedown")
         (assert-eql 3 (nyxt/mode/terminal::copy-top copy))
+        (nyxt/mode/terminal::feed-octets
+         mode (babel:string-to-octets (format nil "~Cnext" #\Return)))
         (assert-string= (str:join (string #\Newline) lines) (terminal-marked-text mode copy))
         (disable-modes* 'nyxt/mode/terminal:terminal-copy-mode buffer)
-        (assert-eql 3 (cl-libghostty:terminal-scrollbar screen))))))
+        (assert-eql 3 (cl-libghostty:terminal-scrollbar screen))
+        (press-terminal-keys buffer "C-shift-x")
+        (assert-string= "next" (terminal-marked-text mode copy))))))
 
 (define-test terminal-reports-mouse-events ()
   (with-terminal-screen (mode screen)

@@ -496,47 +496,9 @@ A blank TEXT names the terminal itself."
 
 ;;; Selection and scrollback
 
-(defun selected-row-text (cells left right)
-  "Read whole graphemes between LEFT and RIGHT, counting wide characters once."
-  (cl-libghostty:cell-select cells left)
-  (when (and (plusp left) (eq :spacer-tail (cl-libghostty:cell-width cells)))
-    (decf left))
-  (with-output-to-string (out)
-    (loop for x from left to right
-          do (cl-libghostty:cell-select cells x)
-          when (member (cl-libghostty:cell-width cells) '(:narrow :wide))
-            do (let ((text (cl-libghostty:cell-text cells)))
-                 (if (or (zerop (length text))
-                         (logtest cl-libghostty:+style-invisible+ (cell-flags cells)))
-                     (write-char #\Space out)
-                     (write-string text out))))))
-
 (defmethod selection-text ((mode terminal-mode) from to &key continues-p)
-  "Read inclusive cell indices FROM through TO from the last rendered viewport.
-CONTINUES-P includes the line break before the next viewport, unless wrapped.
-The caller holds MODE's lock."
-  (let* ((state (render-state mode))
-         (columns (cl-libghostty:render-columns state))
-         (iterator (row-iterator mode))
-         (cells (row-cells mode)))
-    (when (and from to (<= 0 from to) (< to (* columns (cl-libghostty:render-rows state))))
-      (cl-libghostty:row-iterator-load state iterator)
-      (with-output-to-string (out)
-        (loop with first-row = (floor from columns)
-              with last-row = (floor to columns)
-              while (cl-libghostty:row-next iterator)
-              for y = (cl-libghostty:row-viewport-y iterator)
-              while (<= y last-row)
-              when (>= y first-row)
-                do (cl-libghostty:row-cells-load iterator cells)
-                   (let* ((left (if (= y first-row) (mod from columns) 0))
-                          (right (if (= y last-row) (mod to columns) (1- columns)))
-                          (line (selected-row-text cells left right))
-                          (more (or (< y last-row) continues-p))
-                          (wrapped (and more (cl-libghostty:row-wrapped-p iterator))))
-                     (write-string (if wrapped line (string-right-trim " " line)) out)
-                     (when (and more (not wrapped))
-                       (terpri out))))))))
+  "Read the displayed cells under MODE's lock, even if the program has overwritten them."
+  (cl-libghostty:render-selection-text (render-state mode) from to :continues-p continues-p))
 
 (defmethod show-copy-row ((mode terminal-mode) (copy terminal-copy-mode) row)
   "Show ROW at the top of the copy viewport, subject to scrollback limits."
@@ -554,19 +516,24 @@ copy mode after reading."
          (cursor (copy-cursor copy))
          (mark (copy-anchor copy))
          (from (if mark (min mark cursor) (* columns (floor cursor columns))))
-         (to (if mark (max mark cursor) (+ from columns -1))))
+         (to (if mark (max mark cursor) (+ from columns -1)))
+         (top (* columns (copy-top copy)))
+         ;; Reading earlier pages will replace the frozen viewport.
+         (suffix (when (< from top) (selection-text mode 0 (- to top))))
+         (limit (if suffix (1- top) to)))
     (with-output-to-string (out)
-      (loop while (<= from to)
+      (loop while (<= from limit)
             do (unless (<= 0 (- from (* columns (copy-top copy))) (1- count))
                  (show-copy-row mode copy (floor from columns)))
                (let* ((base (* columns (copy-top copy)))
-                      (end (min to (+ base count -1))))
+                      (end (min limit (+ base count -1))))
                  (unless (<= base from end)
                    (return-from marked-text nil))
                  (write-string (selection-text mode (- from base) (- end base)
                                                :continues-p (< end to))
                                out)
-                 (setf from (1+ end)))))))
+                 (setf from (1+ end))))
+      (when suffix (write-string suffix out)))))
 
 (defmethod reset-copy-cursor ((mode terminal-mode) (copy terminal-copy-mode))
   "Start at the program cursor or the first visible cell in scrollback."
