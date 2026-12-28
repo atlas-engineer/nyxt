@@ -523,12 +523,12 @@ the default height.")
     nil
     :export nil
     :documentation "Normalized host names this buffer refuses to load.")
-   (renderer-unavailable-p
-    nil
-    :type boolean
+   (renderer-state
+    :ready
+    :type (member :ready :unavailable :stopped)
     :export nil
-    :documentation "True after the page renderer exits or is killed for hanging.
-Synchronous page calls return immediately until the next navigation."))
+    :documentation "An unavailable view cannot answer page calls.
+A stopped page displays an error in a fresh view until the next navigation."))
   (:export-class-name-p t)
   (:export-accessor-names-p t)
   (:metaclass user-class)
@@ -618,20 +618,20 @@ A prompt adopts the window's view. A web buffer's canvas color depends on
   (safe-cef-uri (assoc-value data :url)))
 
 (defmacro run-buffer-thread (name buffer &body body)
-  "Run BODY when BUFFER's page view is still alive.
-Load callbacks are queued on other threads. `ffi-buffer-delete' clears the
-view before those threads run, and a call into the missing view has no method."
-  `(run-thread ,name
-     (when (and (cef:web-contents ,buffer)
-                (not (nyxt::dead-buffer-p ,buffer)))
-       ,@body)))
+  "Discard callbacks queued before BUFFER's view was deleted or replaced."
+  (alex:with-gensyms (contents)
+    `(when-let ((,contents (cef:web-contents ,buffer)))
+       (run-thread ,name
+         (when (and (eq ,contents (cef:web-contents ,buffer))
+                    (not (nyxt::dead-buffer-p ,buffer)))
+           ,@body)))))
 
 (defmacro with-web-contents ((contents buffer-form &key else) &body body)
   "Run BODY with BUFFER-FORM's web contents bound to CONTENTS.
 Return ELSE when that buffer has no web view, or its renderer is unavailable."
   (let ((buffer (gensym "BUFFER")))
     `(let ((,buffer ,buffer-form))
-       (if-let ((,contents (and (not (renderer-unavailable-p ,buffer))
+       (if-let ((,contents (and (not (eq :unavailable (renderer-state ,buffer)))
                                 (cef:web-contents ,buffer))))
          (progn ,@body)
          ,else))))
@@ -677,11 +677,12 @@ register the functions that follow a page."
                         (open-url-from-tab buffer data)))
     (cef:add-listener buffer :did-start-loading
                       (lambda (buffer data)
-                        (setf (renderer-unavailable-p buffer) nil)
-                        (setf (nyxt::status buffer) :loading)
-                        (let ((url (event-url data)))
-                          (run-buffer-thread "load-started" buffer
-                            (on-signal-load-started buffer url)))))
+                        (unless (eq :stopped (renderer-state buffer))
+                          (setf (renderer-state buffer) :ready
+                                (nyxt::status buffer) :loading)
+                          (let ((url (event-url data)))
+                            (run-buffer-thread "load-started" buffer
+                              (on-signal-load-started buffer url))))))
     (cef:add-listener buffer :render-process-terminated
                       (lambda (buffer data)
                         (declare (ignore data))
@@ -694,13 +695,14 @@ register the functions that follow a page."
                             (on-signal-load-redirected buffer url)))))
     (cef:add-listener buffer :did-finish-load
                       (lambda (buffer data)
-                        (setf (nyxt::status buffer) :finished)
-                        (let ((url (event-url data))
-                              (load (nyxt::snapshot-load buffer)))
-                          (run-buffer-thread "load-finished" buffer
-                            (setf (url buffer) url)
-                            (nyxt::dispatch-buffer-load-finished
-                             buffer url (ffi-buffer-title buffer) load)))))
+                        (when (eq :ready (renderer-state buffer))
+                          (setf (nyxt::status buffer) :finished)
+                          (let ((url (event-url data))
+                                (load (nyxt::snapshot-load buffer)))
+                            (run-buffer-thread "load-finished" buffer
+                              (setf (url buffer) url)
+                              (nyxt::dispatch-buffer-load-finished
+                               buffer url (ffi-buffer-title buffer) load))))))
     (cef:add-listener buffer :did-fail-load
                       (lambda (buffer data)
                         ;; ERR_ABORTED (-3) is a navigation that was replaced.
@@ -711,10 +713,11 @@ register the functions that follow a page."
                               (on-signal-load-failed buffer url))))))
     (cef:add-listener buffer :address-change
                       (lambda (buffer data)
-                        (let ((url (event-url data)))
-                          (run-buffer-thread "notify-uri" buffer
-                            (setf (url buffer) url)
-                            (on-signal-notify-uri buffer url)))))
+                        (when (eq :ready (renderer-state buffer))
+                          (let ((url (event-url data)))
+                            (run-buffer-thread "notify-uri" buffer
+                              (setf (url buffer) url)
+                              (on-signal-notify-uri buffer url))))))
     (cef:add-listener buffer :page-title-updated
                       (lambda (buffer data)
                         (let ((title (or (assoc-value data :title) "")))
@@ -741,16 +744,11 @@ register the functions that follow a page."
     (call-next-method))
   buffer)
 
-(defmethod ffi-buffer-initialize-foreign-object ((buffer cef-buffer))
-  (let ((url (if (and (slot-boundp buffer 'url)
-                      (url buffer)
-                      (not (url-empty-p (url buffer))))
-                 (render-url (url buffer))
-                 "about:blank")))
-    (cef:ensure-view buffer :url url :background-color (canvas-color buffer))
-    (when (or (auxiliary-buffer-p buffer)
-              (panel-buffer-p buffer))
-      (cef:set-background-color buffer 0)))
+(defun initialize-buffer-view (buffer &optional (url "about:blank"))
+  "Create and configure BUFFER's native view, initially displaying URL."
+  (cef:ensure-view buffer :url url :background-color (canvas-color buffer))
+  (when (or (auxiliary-buffer-p buffer) (panel-buffer-p buffer))
+    (cef:set-background-color buffer 0))
   (unless (listeners-p buffer)
     (initialize-listeners buffer)
     (initialize-window-open-handler buffer)
@@ -760,70 +758,72 @@ register the functions that follow a page."
     (setf (ffi-buffer-cookie-policy buffer) (default-cookie-policy *browser*)))
   buffer)
 
-(defmethod ffi-buffer-delete ((buffer cef-buffer))
+(defmethod ffi-buffer-initialize-foreign-object ((buffer cef-buffer))
+  (let ((url (and (slot-boundp buffer 'url) (url buffer))))
+    (if (and url (not (url-empty-p url)))
+        (initialize-buffer-view buffer (render-url url))
+        (initialize-buffer-view buffer))))
+
+(defun destroy-buffer-view (buffer)
   (when (cef:web-contents buffer)
     (if-let ((window (window buffer)))
       (cef:remove-view window buffer :kill-view-p t)
       (cef:kill buffer)))
   (setf (listeners-p buffer) nil))
 
+(defmethod ffi-buffer-delete ((buffer cef-buffer))
+  (destroy-buffer-view buffer))
+
 (defmethod ffi-buffer-url ((buffer cef-buffer))
-  (quri:uri (cef:get-url buffer)))
+  (if (eq :stopped (renderer-state buffer))
+      (url buffer)
+      (quri:uri (cef:get-url buffer))))
 
 (defmethod ffi-buffer-title ((buffer cef-buffer))
   (cef:get-title buffer))
 
-(-> replaceable-page-p (cef-buffer) boolean)
-(defun replaceable-page-p (buffer)
-  "Return true when BUFFER is a page whose native view can be replaced."
-  (and (web-buffer-p buffer)
-       (not (auxiliary-buffer-p buffer))
-       (not (panel-buffer-p buffer))))
+(defun evaluate-page-script (buffer javascript &key timeout-ms)
+  "A timeout applies only to the view and load that started the evaluation."
+  (with-web-contents (contents buffer)
+    (let ((load (and (web-buffer-p buffer) (nyxt::snapshot-load buffer))))
+      (multiple-value-bind (result status)
+          (cef:execute-javascript-synchronous contents javascript :timeout-ms timeout-ms)
+        (when (and (eq status :timeout) (eq contents (cef:web-contents buffer))
+                   (web-buffer-p buffer) (eq load (nyxt::snapshot-load buffer)))
+          (setf (renderer-state buffer) :unavailable))
+        result))))
 
-(-> replace-buffer-view (cef-buffer) cef-buffer)
-(defun replace-buffer-view (buffer)
-  "Replace BUFFER's native view with a fresh renderer.
-A hung or crashed renderer cannot navigate. The new view starts blank so the
-caller can load the next URL."
-  (let ((window (window buffer)))
-    (when (cef:web-contents buffer)
-      (if window
-          (cef:remove-view window buffer :kill-view-p t)
-          (cef:kill buffer)))
-    (setf (listeners-p buffer) nil
-          (renderer-unavailable-p buffer) nil)
-    (cef:ensure-view buffer :url "about:blank" :background-color (canvas-color buffer))
-    (unless (listeners-p buffer)
-      (initialize-listeners buffer)
-      (initialize-window-open-handler buffer)
-      (setf (listeners-p buffer) t))
-    (when window
-      (ffi-window-set-buffer window buffer))
-    buffer))
+(defun recover-buffer-view (buffer &optional (state :ready))
+  "Replace an unavailable page view and return true if it was replaced.
+Starting at BUFFER's old URL could immediately hang the new renderer."
+  (when (and (web-buffer-p buffer)
+             (not (auxiliary-buffer-p buffer)) (not (panel-buffer-p buffer)))
+    ;; CEF's hang monitor requires input, which a loading page may never receive.
+    (when (eq :loading (nyxt::status buffer))
+      (evaluate-page-script buffer (ps:ps t) :timeout-ms 2000))
+    (when (eq :unavailable (renderer-state buffer))
+      (let ((window (window buffer)))
+        (destroy-buffer-view buffer)
+        (setf (renderer-state buffer) state)
+        (initialize-buffer-view buffer)
+        (when window
+          (ffi-window-set-buffer window buffer))
+        t))))
 
-(-> recover-buffer-view (cef-buffer) cef-buffer)
-(defun recover-buffer-view (buffer)
-  "Replace BUFFER's view when its renderer cannot take a new navigation."
-  (when (and (replaceable-page-p buffer)
-             (or (renderer-unavailable-p buffer)
-                 (and (network-buffer-p buffer)
-                      (eq (nyxt::status buffer) :loading))))
-    (replace-buffer-view buffer))
-  buffer)
+(defun begin-navigation (buffer)
+  "Return true if reload must load the original URL instead of reloading the native view."
+  (prog1 (or (eq :stopped (renderer-state buffer)) (recover-buffer-view buffer))
+    (setf (renderer-state buffer) :ready)
+    (when (web-buffer-p buffer)
+      (setf (nyxt::status buffer) :loading))))
 
 (defmethod ffi-buffer-load ((buffer cef-buffer) url)
-  (recover-buffer-view buffer)
-  (setf (renderer-unavailable-p buffer) nil)
-  (when (web-buffer-p buffer)
-    (setf (nyxt::status buffer) :loading))
+  (begin-navigation buffer)
   (cef:load-url buffer (render-url url)))
 
 (defmethod ffi-buffer-reload ((buffer cef-buffer))
-  (let ((url (url buffer)))
-    (when (replaceable-page-p buffer)
-      (replace-buffer-view buffer))
-    (setf (renderer-unavailable-p buffer) nil)
-    (if (and url (not (url-empty-p url)))
+  (let ((url (and (web-buffer-p buffer) (url buffer))))
+    (if (and (begin-navigation buffer) url (not (url-empty-p url)))
         (cef:load-url buffer (render-url url))
         (cef:reload buffer)))
   buffer)
@@ -925,49 +925,28 @@ A strict-mode evaluation throws if that assignment is the first use of the name.
 (defun note-renderer-terminated (buffer)
   "Mark BUFFER failed and show that its page process stopped.
 The CEF UI thread reports the exit. Page work runs afterwards, off that thread."
-  (setf (renderer-unavailable-p buffer) t)
+  (setf (renderer-state buffer) :unavailable)
   (when (network-buffer-p buffer)
     (setf (nyxt::status buffer) :failed))
   (run-buffer-thread "renderer-terminated" buffer
     (echo-warning "The page process stopped in buffer ~a (opening ~a)."
                   (id buffer)
                   (url buffer))
-    (when (replaceable-page-p buffer)
-      (replace-buffer-view buffer))
-    (ffi-buffer-load-alternate-html
-     buffer
-     (nth-value 0
-                (error-help "Page stopped"
-                            "The page process crashed or stopped responding."
-                            buffer))
-     (render-url (url buffer))
-     (render-url (url buffer)))))
+    (when (eq :unavailable (renderer-state buffer))
+      (recover-buffer-view buffer :stopped)
+      (cef:load-html buffer (error-help "Page stopped"
+                                        "The page process crashed or stopped responding."
+                                        buffer)))))
 
 (defmethod ffi-buffer-evaluate-javascript ((buffer cef-buffer) javascript
                                            &optional world-name)
   (declare (ignore world-name))
-  (with-web-contents (contents buffer
-                      :else (unless (renderer-unavailable-p buffer)
-                              (warn "CEF buffer ~a has no web view; skipping JavaScript."
-                                    buffer)))
-    (let ((started (get-internal-real-time))
-          (result (cef:execute-javascript-synchronous
-                   contents (javascript-with-parenscript-register javascript))))
-      ;; A hung renderer answers only after the bridge timeout. Later calls
-      ;; must not wait again, and the next navigation replaces the view.
-      (when (and (null result)
-                 (>= (- (get-internal-real-time) started)
-                     (* 25 internal-time-units-per-second)))
-        (setf (renderer-unavailable-p buffer) t))
-      result)))
+  (evaluate-page-script buffer (javascript-with-parenscript-register javascript)))
 
 (defmethod ffi-buffer-evaluate-javascript-async ((buffer cef-buffer) javascript
                                                  &optional world-name)
   (declare (ignore world-name))
-  (with-web-contents (contents buffer
-                      :else (unless (renderer-unavailable-p buffer)
-                              (warn "CEF buffer ~a has no web view; skipping JavaScript."
-                                    buffer)))
+  (with-web-contents (contents buffer)
     (cef:execute-javascript
      contents (javascript-with-parenscript-register javascript))))
 
