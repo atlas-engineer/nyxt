@@ -358,10 +358,10 @@ Otherwise prompt for matches."
     (str:trim (str:replace-all (string #\Newline) " "
                                (prini-to-string value :pretty nil :circle t)))))
 
-(-> describe-value-css (string string string string) (values string &optional))
-(defun describe-value-css (primary on-background action background-)
+(-> describe-value-css (string string string) (values string &optional))
+(defun describe-value-css (primary on-background action)
   "Return the stylesheet for a value's type line and structure.
-PRIMARY, ON-BACKGROUND, ACTION, and BACKGROUND- are the theme colors."
+PRIMARY, ON-BACKGROUND, and ACTION are the theme colors."
   (reduce #'uiop:strcat
           (mapcar #'lass:compile-and-write
                   (list
@@ -455,50 +455,9 @@ PRIMARY, ON-BACKGROUND, ACTION, and BACKGROUND- are the theme colors."
                    `(".value dd a, .value dd a.link"
                      :color ,primary)
                    '(".value table"
-                     :width "auto"
-                     :margin "0"
-                     :border "none"
-                     :border-collapse "separate"
-                     :border-spacing "0")
+                     :width "auto")
                    '(".value caption"
-                     :display "none")
-                   `(".value th, .value td"
-                     :border "none"
-                     :border-radius "0"
-                     :background-color "transparent"
-                     :color ,on-background
-                     :font-size "17px"
-                     :font-weight "400"
-                     :line-height "24px"
-                     :text-align "left"
-                     :vertical-align "middle"
-                     :padding "0 17px 0 0"
-                     :height "44px"
-                     :white-space "nowrap"
-                     :box-shadow ,(format nil "inset 0 -1px 0 ~a" background-))
-                   `(".value th"
-                     :height "auto"
-                     :padding "0 17px 7px 0"
-                     :font-size "11px"
-                     :font-weight "600"
-                     :line-height "17px"
-                     :color ,primary
-                     :box-shadow "none")
-                   '(".value th:last-child, .value td:last-child"
-                     :padding-right "0")
-                   '(".value tr:last-child td, .value tr:last-child th"
-                     :box-shadow "none")
-                   `(".value tbody tr:hover td"
-                     :background-color ,background-
-                     :box-shadow "none")
-                   '(".value tbody tr:has(+ tr:hover) td"
-                     :box-shadow "none")
-                   '(".value tbody tr:hover td:first-child"
-                     :border-top-left-radius "7px"
-                     :border-bottom-left-radius "7px")
-                   '(".value tbody tr:hover td:last-child"
-                     :border-top-right-radius "7px"
-                     :border-bottom-right-radius "7px")))))
+                     :display "none")))))
 
 (define-internal-page describe-value
     (&key id)
@@ -519,8 +478,7 @@ PRIMARY, ON-BACKGROUND, ACTION, and BACKGROUND- are the theme colors."
           :line-height "24px")
         (describe-value-css theme:primary-color
                             theme:on-background-color
-                            theme:action-color
-                            theme:background-color-))
+                            theme:action-color))
       (if value
           (progn
             (:h1 (value-title value))
@@ -636,8 +594,7 @@ PRIMARY, ON-BACKGROUND, ACTION, and BACKGROUND- are the theme colors."
           :line-height "24px")
         (describe-value-css theme:primary-color
                             theme:on-background-color
-                            theme:action-color
-                            theme:background-color-))
+                            theme:action-color))
       (:h1 (variable-display-name variable))
       (when package
         (:p :class "package"
@@ -839,11 +796,11 @@ Generic functions, macros, and unknown types return NIL."
                   (:raw (resolve-backtick-quote-links paragraph package))))))
     nil))
 
-(-> describe-function-css (string string string string string string string)
+(-> describe-function-css (string string string string string)
     (values string &optional))
-(defun describe-function-css (primary on-background action background background- font mono)
+(defun describe-function-css (primary on-background action font mono)
   "Return the stylesheet for the function page.
-PRIMARY, ON-BACKGROUND, ACTION, BACKGROUND, and BACKGROUND- are the theme colors.
+PRIMARY, ON-BACKGROUND, and ACTION are the theme colors.
 FONT and MONO are the theme's text and monospace families."
   (reduce #'uiop:strcat
           (mapcar #'lass:compile-and-write
@@ -919,62 +876,8 @@ FONT and MONO are the theme's text and monospace families."
                      :min-width "0"
                      :font-family ,mono
                      :overflow-wrap "anywhere")
-                   '("table.bindings"
-                     :width "100%"
-                     :margin "0"
-                     :border "none"
-                     :border-collapse "separate"
-                     :border-spacing "0")
-                   `("table.bindings th, table.bindings td"
-                     :border "none"
-                     :border-radius "0"
-                     :background-color "transparent"
-                     :color ,on-background
-                     :font-size "17px"
-                     :font-weight "400"
-                     :line-height "24px"
-                     :text-align "left"
-                     :vertical-align "middle"
-                     :padding "0"
-                     :overflow "hidden"
-                     :text-overflow "ellipsis"
-                     :white-space "nowrap")
-                   `("table.bindings thead th"
-                     :position "sticky"
-                     :top "0"
-                     :z-index "1"
-                     :height "auto"
-                     :padding "0 17px 7px 0"
-                     :background-color ,background
-                     :box-shadow "none"
-                     :font-size "11px"
-                     :font-weight "600"
-                     :line-height "17px"
-                     :color ,primary)
-                   '("table.bindings th:last-child, table.bindings td:last-child"
-                     :padding-right "0")
-                   `("table.bindings tbody td"
-                     :height "44px"
-                     :padding-right "17px"
-                     :box-shadow ,(format nil "inset 0 -1px 0 ~a" background-))
-                   '("table.bindings tbody tr:last-child td"
-                     :box-shadow "none")
                    '("table.bindings td.shortcut"
-                     :width "1%"
-                     :font-weight "600")
-                   `("table.bindings td.keymap"
-                     :color ,primary)
-                   `("table.bindings tbody tr:hover td"
-                     :background-color ,background-
-                     :box-shadow "none")
-                   '("table.bindings tbody tr:has(+ tr:hover) td"
-                     :box-shadow "none")
-                   '("table.bindings tbody tr:hover td:first-child"
-                     :border-top-left-radius "7px"
-                     :border-bottom-left-radius "7px")
-                   '("table.bindings tbody tr:hover td:last-child"
-                     :border-top-right-radius "7px"
-                     :border-bottom-right-radius "7px")
+                     :width "1%")
                    '(.method
                      :margin-top "17px")
                    '(".method:first-of-type"
@@ -1047,8 +950,6 @@ For generic functions, describe all the methods."
             (describe-function-css theme:primary-color
                                    theme:on-background-color
                                    theme:action-color
-                                   theme:background-color
-                                   theme:background-color-
                                    theme:font-family
                                    theme:monospace-font-family))
           (:h1 (if (consp input)
@@ -1088,7 +989,7 @@ For generic functions, describe all the methods."
                                                        :package (or package *package*)))))))))))
           (when bindings
             (:h2 "Bindings")
-            (:table :class "bindings"
+            (:table :class "bindings list"
                     (:thead
                      (:tr
                       (:th "Shortcut")
@@ -1096,8 +997,8 @@ For generic functions, describe all the methods."
                     (:tbody
                      (dolist (binding bindings)
                        (:tr
-                        (:td :class "shortcut" (first binding))
-                        (:td :class "keymap" (second binding)))))))
+                        (:td :class "shortcut emphasis" (first binding))
+                        (:td :class "keymap detail" (second binding)))))))
           (when methods
             (:h2 "Methods")
             (dolist (method methods)
@@ -1152,8 +1053,7 @@ Return NIL when CLASS and NAME do not name a slot."
           :line-height "24px")
         (describe-value-css theme:primary-color
                             theme:on-background-color
-                            theme:action-color
-                            theme:background-color-)
+                            theme:action-color)
         `(.signature
           :margin "0"
           :font-family ,theme:monospace-font-family
@@ -1278,8 +1178,7 @@ URL and DETAIL receive an item. DETAIL returns the second line, or NIL."
           :line-height "24px")
         (describe-value-css theme:primary-color
                             theme:on-background-color
-                            theme:action-color
-                            theme:background-color-))
+                            theme:action-color))
       (if class-object
           (let* ((package (symbol-package class))
                  (home (or package *package*))
@@ -1453,93 +1352,6 @@ EXCLUDE is a list of command symbols to leave out."
                                              (binding-label (cdr pair))
                                              (car pair)))))))
 
-(defun bindings-style ()
-  "Return the stylesheet for a bindings table."
-  (spinneret:with-html-string
-    (:nstyle
-      '("table.bindings"
-        :width "100%"
-        :margin "0"
-        :border "none"
-        :border-collapse "separate"
-        :border-spacing "0"
-        :table-layout "fixed")
-      '("table.bindings col.command"
-        :width "26%")
-      '("table.bindings col.shortcut"
-        :width "22%")
-      `("table.bindings th, table.bindings td"
-        :border "none"
-        :border-radius "0"
-        :background-color "transparent"
-        :color ,theme:on-background-color
-        :font-size "17px"
-        :font-weight "400"
-        :line-height "24px"
-        :text-align "left"
-        :vertical-align "middle"
-        :padding "0"
-        :overflow "hidden"
-        :text-overflow "ellipsis"
-        :white-space "nowrap")
-      `("table.bindings tbody td"
-        :height "44px"
-        :padding-right "17px"
-        :box-shadow ,(format nil "inset 0 -1px 0 ~a" theme:background-color-))
-      '("table.bindings tbody td:last-child"
-        :padding-right "0")
-      '("table.bindings tbody tr:last-child td"
-        :box-shadow "none")
-      '("table.bindings tbody tr:has(+ tr.group) td"
-        :box-shadow "none")
-      `("table.bindings tbody tr:not(.group):hover td"
-        :background-color ,theme:background-color-
-        :box-shadow "none")
-      '("table.bindings tbody tr:not(.group):has(+ tr:not(.group):hover) td"
-        :box-shadow "none")
-      '("table.bindings tbody tr:not(.group):hover td:first-child"
-        :border-top-left-radius "7px"
-        :border-bottom-left-radius "7px")
-      '("table.bindings tbody tr:not(.group):hover td:last-child"
-        :border-top-right-radius "7px"
-        :border-bottom-right-radius "7px")
-      `("table.bindings td.command a"
-        :display "block"
-        :overflow "hidden"
-        :text-overflow "ellipsis"
-        :white-space "nowrap"
-        :color ,theme:on-background-color
-        :text-decoration "none"
-        :opacity "1")
-      '("table.bindings td.command a:hover"
-        :opacity "1")
-      `("table.bindings td.command a:focus-visible"
-        :outline "2px solid"
-        :outline-color ,theme:action-color
-        :outline-offset "2px")
-      '("table.bindings td.shortcut"
-        :font-weight "600")
-      `("table.bindings td.detail"
-        :color ,theme:primary-color)
-      `("table.bindings tr.group th"
-        :height "auto"
-        :padding "55px 0 7px"
-        :border-radius "0"
-        :font-size "24px"
-        :font-weight "600"
-        :line-height "37px"
-        :color ,theme:on-background-color
-        :background-color "transparent"
-        :box-shadow "none"
-        :overflow "visible"
-        :white-space "normal")
-      '("table.bindings tbody tr.group:first-of-type th"
-        :padding-top "17px")
-      '("table.bindings tr:last-of-type td"
-        :border-radius "0")
-      '("table.bindings th:first-of-type, table.bindings th:last-of-type"
-        :border-radius "0"))))
-
 (defun binding-row (keyspec bound-value print-style &key panel)
   "Present one binding as a command, its shortcut, and its summary.
 When PANEL is a panel buffer, the command link opens its help page in the
@@ -1557,17 +1369,18 @@ page beside PANEL."
                            (ps:ps
                              (ps:chain event (prevent-default))
                              (nyxt/ps:lisp-eval
-                              (:title "open-hotkey" :buffer panel)
+                              (:id (uiop:strcat "open-hotkey-" (quri:url-encode target))
+                               :title "open-hotkey" :buffer panel)
                               (open-url-from-panel panel target))
                              nil))
                 label))
-       (:td :class "shortcut" key)
+       (:td :class "shortcut emphasis" key)
        (:td :class "detail" summary)))))
 
 (defun bindings-table (groups print-style panel)
   "Write GROUPS of bindings as an HTML table."
   (spinneret:with-html
-    (:table :class "bindings"
+    (:table :class "bindings list"
       (:colgroup
        (:col :class "command")
        (:col :class "shortcut")
@@ -1590,6 +1403,18 @@ page beside PANEL."
     quit execute-command describe-bindings)
   "Commands shown under Quickstart in the tutorial and Hotkeys.")
 
+(export-always 'clear-hotkey-callbacks)
+(-> clear-hotkey-callbacks (panel-buffer) t)
+(defun clear-hotkey-callbacks (panel)
+  "Forget the command links in PANEL without disturbing its menu or controls."
+  (let ((callbacks (lisp-url-callbacks panel)))
+    (sera:synchronized (callbacks)
+      (maphash (lambda (id callback)
+                 (declare (ignore callback))
+                 (when (str:starts-with-p "open-hotkey-" id)
+                   (remhash id callbacks)))
+               callbacks))))
+
 (export-always 'buffer-bindings-html)
 (defun buffer-bindings-html (buffer &key quickstart-p panel)
   "Return the styled bindings table for BUFFER.
@@ -1599,7 +1424,11 @@ PANEL, when supplied, opens each command link in the page beside that panel."
          (quickstart (when (and print-style quickstart-p) *tutorial-quickstart-commands*))
          (groups (when print-style (buffer-binding-groups buffer print-style quickstart))))
     (spinneret:with-html-string
-      (:raw (bindings-style))
+      (unless panel
+        (:nstyle
+          '("table.bindings" :table-layout "fixed")
+          '("table.bindings col.command" :width "26%")
+          '("table.bindings col.shortcut" :width "22%")))
       (when quickstart
         (bindings-table (list (list "Quickstart"
                                     (loop for command in quickstart

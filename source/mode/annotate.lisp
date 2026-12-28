@@ -134,33 +134,14 @@ first. ANNOTATIONS are already newest first."
             (alex:read-file-into-string
              (asdf:system-relative-pathname :nyxt "assets/glyphs/edit.svg")))))
 
-(-> annotation-listed-page (buffer) (maybe buffer))
-(defun annotation-listed-page (buffer)
-  "Return the page beside BUFFER when BUFFER is a panel."
-  (when (panel-buffer-p buffer)
-    (when-let* ((window (window buffer))
-                (page (buffer window)))
-      (when (and (not (eq page buffer))
-                 (not (panel-buffer-p page))
-                 (not (dead-buffer-p page)))
-        page))))
-
-(-> annotation-current-url (buffer) (maybe quri:uri))
-(defun annotation-current-url (buffer)
-  "Return the URL of the page beside panel BUFFER."
-  (when-let ((page (annotation-listed-page buffer)))
-    (let ((url (url page)))
-      (typecase url
-        (quri:uri url)
-        (string (quri:uri url))
-        (t nil)))))
-
 (-> annotation-url-current-p ((maybe quri:uri) buffer) boolean)
 (defun annotation-url-current-p (url buffer)
   "Whether URL is the page shown beside panel BUFFER."
   (and (quri:uri-p url)
-       (when-let ((page (annotation-current-url buffer)))
-         (url-equal page url))))
+       (when-let ((page (buffer-beside-panel buffer)))
+         (let ((current (url page)))
+           (and (typep current '(or quri:uri string))
+                (url-equal (url current) url))))))
 
 (-> annotation-open-script (buffer string) string)
 (defun annotation-open-script (buffer url-string)
@@ -207,12 +188,12 @@ row for the page beside the panel is marked current."
       (unless (str:emptyp snippet)
         (list (make-instance 'user-interface:element
                              :tag :p
-                             :html-class "snippet"
+                             :html-class "snippet detail"
                              :text snippet)))
       (unless (str:emptyp meta)
         (list (make-instance 'user-interface:element
                              :tag :p
-                             :html-class "meta"
+                             :html-class "meta detail"
                              :text meta)))
       (list (make-instance
              'user-interface:element
@@ -275,7 +256,7 @@ is marked current."
        (list (if url-string
                  (make-instance 'user-interface:element
                                 :tag :a
-                                :html-class "source"
+                                :html-class "source list-heading"
                                 :title (or detail heading)
                                 :attributes (if panel-p
                                                 '(:href "#")
@@ -285,11 +266,11 @@ is marked current."
                                 :children (list heading-element url-element))
                  (make-instance 'user-interface:element
                                 :tag :div
-                                :html-class "source"
+                                :html-class "source list-heading"
                                 :children (list heading-element url-element)))
              (make-instance 'user-interface:element
                             :tag :ul
-                            :html-class "notes"
+                            :html-class "notes list multiline"
                             :children (mapcar (lambda (note)
                                                 (annotation-note note buffer))
                                               notes)))))))
@@ -531,13 +512,10 @@ A panel also follows the page beside it, so the current URL stays marked."
                     (uiop:pathname-equal (files:expand file)
                                          (files:expand page-file)))
             (render-annotations mode)))))
-    (define-setf-handler window buffer mode
-      (lambda (window)
-        (when (and buffer (eq window (window buffer)))
-          (render-annotations mode))))
+    (follow-window-buffer mode #'render-annotations)
     (define-setf-handler document-buffer url mode
       (lambda (page)
-        (when (eq page (annotation-listed-page buffer))
+        (when (eq page (buffer-beside-panel buffer))
           (render-annotations mode))))
     (render-annotations mode)))
 
@@ -551,67 +529,10 @@ A panel also follows the page beside it, so the current URL stays marked."
     (user-interface:connect listing buffer)
     (spinneret:with-html-string
       (:nstyle
-        `(".source"
-          :display "block"
-          :box-sizing "border-box"
-          :height "55px"
-          :margin "0 -17px 17px"
-          :padding "7px 17px"
-          :border-radius "7px"
-          :text-decoration "none"
-          :color ,theme:on-background-color)
-        `("a.source:hover"
-          :background-color ,theme:background-color-
-          :opacity "1")
-        `("a.source:focus-visible"
-          :outline "2px solid"
-          :outline-color ,theme:action-color
-          :outline-offset "2px"
-          :opacity "1")
-        '(".source span"
-          :display "block"
-          :overflow "hidden"
-          :text-overflow "ellipsis"
-          :white-space "nowrap")
-        '(".source span.heading"
-          :height "24px"
-          :font-size "17px"
-          :font-weight "600"
-          :line-height "24px")
-        `(".source span.url"
-          :height "17px"
-          :font-size "11px"
-          :font-weight "400"
-          :line-height "17px"
-          :color ,theme:primary-color)
-        '("ul.notes"
-          :list-style "none"
-          :margin "0"
-          :padding "0")
+        '(".source"
+          :margin-bottom "17px")
         '("ul.notes > li"
-          :position "relative"
-          :min-height "28px"
-          :margin "0 -17px"
-          :padding "17px 97px 17px 17px")
-        '("ul.notes > li:first-child"
-          :padding-top "0")
-        '("ul.notes > li:not(:first-child)"
-          :min-height "45px")
-        '("ul.notes > li:last-child"
-          :padding-bottom "0")
-        `("ul.notes > li:hover"
-          :background-color ,theme:background-color-
-          :border-radius "7px")
-        `("ul.notes > li:not(:last-child)::after"
-          :content ""
-          :position "absolute"
-          :right "17px"
-          :bottom "0"
-          :left "17px"
-          :height "1px"
-          :background-color ,theme:background-color-)
-        '("ul.notes > li:hover::after, ul.notes > li:has(+ li:hover)::after"
-          :background-color "transparent")
+          :padding-right "97px")
         '("ul.notes .controls"
           :display "contents")
         `("ul.notes button.control"
@@ -659,27 +580,9 @@ A panel also follows the page beside it, so the current URL stays marked."
           :outline "2px solid"
           :outline-color ,theme:action-color
           :outline-offset "2px")
-        '("ul.notes .text"
-          :margin "0"
-          :font-size "17px"
-          :font-weight "400"
-          :line-height "24px"
-          :overflow-wrap "anywhere")
-        `("ul.notes .snippet"
-          :margin "7px 0 0"
-          :font-size "17px"
-          :font-weight "400"
-          :line-height "24px"
-          :overflow-wrap "anywhere"
-          :color ,theme:primary-color)
-        `("ul.notes .meta"
-          :margin "7px 0 0"
+        '("ul.notes .meta"
           :font-size "11px"
-          :font-weight "400"
-          :line-height "17px"
-          :color ,theme:primary-color)
-        '("ul.notes > li > :first-child"
-          :margin-top "0")
+          :line-height "17px")
         '("h1.grouped"
           :margin-bottom "0")
         '("h1.grouped + p.empty"
@@ -698,7 +601,7 @@ A panel also follows the page beside it, so the current URL stays marked."
           :background-color ,(panel-bar-background theme:theme)
           :backdrop-filter "saturate(180%) blur(20px)"
           :-webkit-backdrop-filter "saturate(180%) blur(20px)")
-        '("section.current > a.source, section.current > .source"
+        '("section.current > .source"
           :margin "0"
           :background-color "transparent")
         '("section.current ul.notes > li"
@@ -706,15 +609,8 @@ A panel also follows the page beside it, so the current URL stays marked."
           :border-radius "0")
         '("section.current ul.notes > li:hover"
           :background-color "transparent")
-        '("section.current .heading"
-          :font-weight "600")
         '("section.current ul.notes > li::after"
-          :background-color "transparent")
-        `("p.empty"
-          :margin "0"
-          :font-size "17px"
-          :line-height "24px"
-          :color ,theme:primary-color))
+          :background-color "transparent"))
       (render-menu 'annotate-mode buffer)
       (:h1 :class "grouped" "Annotations")
       (user-interface:to-html listing))))

@@ -577,13 +577,6 @@ Splits bookmarks into groups by tags."
       (:nstyle
         '("ul.list > li > a"
           :padding-right "97px")
-        `("ul.list > li:hover > a"
-          :background-color ,theme:background-color-
-          :opacity "1")
-        '("ul.list > li:hover::after"
-          :background-color "transparent")
-        '("ul.list > li:has(+ li:hover)::after"
-          :background-color "transparent")
         `("ul.list button.control"
           :position "absolute"
           :z-index "1"

@@ -104,6 +104,15 @@ A page loaded in the panel does not replace it."
     (unless (or (panel-buffer-p main-buffer) (dead-buffer-p main-buffer))
       main-buffer)))
 
+(export-always 'follow-window-buffer)
+(-> follow-window-buffer (mode function) t)
+(defun follow-window-buffer (mode refresh)
+  "Call REFRESH with MODE when the buffer in MODE's window changes."
+  (define-setf-handler window buffer mode
+    (lambda (window)
+      (when (and (buffer mode) (eq window (window (buffer mode))))
+        (funcall refresh mode)))))
+
 (export-always 'open-url-from-panel)
 (-> open-url-from-panel (panel-buffer t) t)
 (defun open-url-from-panel (panel url)
@@ -321,14 +330,6 @@ navigation bindings of `base-mode'."
              :callback (lambda ()
                          (delete-panel-buffer panel)))))
 
-(export-always 'panel-bar-background)
-(-> panel-bar-background (theme:theme) string)
-(defun panel-bar-background (theme)
-  "Return the frosted fill of a panel title bar."
-  (format nil "color-mix(in srgb, color-mix(in srgb, ~a 95%, ~a) 70%, transparent)"
-          (theme:background-color- theme)
-          (theme:on-background-color theme)))
-
 (-> panel-chrome-css (theme:theme) string)
 (defun panel-chrome-css (theme)
   "Return the stylesheet for a panel's fixed menu bar and its buttons."
@@ -362,9 +363,6 @@ navigation bindings of `base-mode'."
       :box-sizing "border-box"
       :overflow "auto"
       :padding "36px 0 24px")
-    '("#nyxt-panel-content ul.list"
-      :margin-left "0"
-      :margin-right "0")
     '("#nyxt-panel-content > :not(style)"
       :margin-top "11px"
       :padding-top "0")
@@ -425,128 +423,71 @@ navigation bindings of `base-mode'."
 
 (-> panel-content-css (theme:theme) string)
 (defun panel-content-css (theme)
-  "Return the stylesheet for the page a panel shows."
+  "Adapt the shared internal page styles to a narrow panel."
   (theme:themed-css theme
     '(".mode-menu, h1"
       :display "none")
-    '("ul.list a span:first-of-type"
+    '("#nyxt-panel-content :is(ul.list, .list-heading)"
+      :margin-inline "0")
+    '("#nyxt-panel-content :is(ul.list a span:first-of-type, .list-heading span:first-of-type, td span.name)"
+      :font-size "13px")
+    '("#nyxt-panel-content ul.multiline > li"
+      :min-height "0"
+      :padding-block "7px")
+    '("#nyxt-panel-content :is(ul.multiline p, td)"
       :font-size "13px"
-      :line-height "24px")
-    `("ul.list a span:last-of-type"
-      :font-size "11px"
-      :line-height "17px"
-      :color ,theme:primary-color)
-    '("h2"
-      :padding-left "17px"
+      :line-height "17px")
+    '("#nyxt-panel-content :is(h2, tr.group th)"
       :font-size "17px"
       :font-weight "600"
       :line-height "24px")
-    '("#nyxt-panel-content .source"
-      :margin-left "0"
-      :margin-right "0")
-    '("#nyxt-panel-content .source span.heading"
-      :font-size "13px")
-    '("#nyxt-panel-content ul.notes > li"
-      :margin-left "0"
-      :margin-right "0"
-      :min-height "0"
-      :padding "7px 97px 7px 17px")
-    '("#nyxt-panel-content ul.notes > li:first-child"
-      :padding-top "7px")
-    '("#nyxt-panel-content ul.notes > li:last-child"
-      :padding-bottom "7px")
-    '("#nyxt-panel-content ul.notes > li:not(:first-child)"
-      :min-height "0")
-    '("#nyxt-panel-content ul.notes .text"
-      :font-size "13px"
-      :line-height "17px")
-    '("#nyxt-panel-content ul.notes .snippet"
-      :font-size "11px"
-      :line-height "17px")
+    '("h2, p.empty"
+      :padding-left "17px")
     '("#nyxt-panel-content table"
       :display "block"
       :width "100%"
-      :margin "0"
-      :border "none"
       :border-radius "7px"
-      :border-collapse "separate"
-      :border-spacing "0"
-      :overflow "hidden"
-      :table-layout "auto")
-    '("#nyxt-panel-content table colgroup, #nyxt-panel-content table thead"
+      :overflow "hidden")
+    '("#nyxt-panel-content :is(colgroup, thead)"
       :display "none")
-    '("#nyxt-panel-content table tbody"
+    '("#nyxt-panel-content :is(tbody, tr.group, tr.group th)"
       :display "block")
-    '("#nyxt-panel-content table tr.group"
-      :display "block")
-    `("#nyxt-panel-content table tr.group th"
-      :display "block"
-      :padding "17px 17px 7px"
-      :border "none"
-      :background-color "transparent"
-      :font-size "17px"
-      :font-weight "600"
-      :line-height "24px"
-      :color ,theme:on-background-color)
-    '("#nyxt-panel-content table tbody tr.group:first-of-type th"
+    '("#nyxt-panel-content tr.group th"
+      :padding "17px 17px 7px")
+    '("#nyxt-panel-content tr.group:first-child th"
       :padding-top "7px")
-    `("#nyxt-panel-content table tbody tr:not(.group)"
+    '("#nyxt-panel-content tbody tr:not(.group)"
       :display "grid"
       :grid-template-columns "auto minmax(0, 1fr)"
       :column-gap "7px"
       :align-items "baseline"
       :padding "7px 17px"
-      :border-radius "7px"
+      :border-radius "7px")
+    `("#nyxt-panel-content tbody tr:not(.group, :last-child, :hover, :has(+ tr.group, + tr:hover))"
       :box-shadow ,(format nil "inset 0 -1px 0 ~a" theme:background-color-))
-    '("#nyxt-panel-content table tbody tr:not(.group):has(+ tr.group)"
-      :box-shadow "none")
-    '("#nyxt-panel-content table tbody tr:last-child"
-      :box-shadow "none")
-    '("#nyxt-panel-content table th, #nyxt-panel-content table td"
+    `("#nyxt-panel-content tbody tr:not(.group):hover"
+      :background-color ,theme:background-color-)
+    '("#nyxt-panel-content td"
       :width "auto"
+      :max-width "none"
       :height "auto"
       :padding "0"
-      :border "none"
-      :background-color "transparent"
-      :font-size "13px"
-      :line-height "17px"
-      :white-space "nowrap")
-    '("#nyxt-panel-content table tbody td"
-      :box-shadow "none")
-    '("#nyxt-panel-content table td:first-child"
-      :grid-column "1 / -1"
-      :min-width "0"
-      :overflow "hidden"
-      :white-space "normal"
-      :overflow-wrap "break-word")
-    `("#nyxt-panel-content table td:first-child a"
-      :font-size "13px"
-      :line-height "17px"
-      :white-space "normal"
-      :overflow-wrap "break-word"
-      :color ,theme:on-background-color)
-    '("#nyxt-panel-content table td:nth-child(2)"
-      :font-weight "600")
-    `("#nyxt-panel-content table td:nth-child(n+3)"
       :min-width "0"
       :overflow "hidden"
       :text-overflow "ellipsis"
+      :white-space "nowrap"
+      :box-shadow "none")
+    '("#nyxt-panel-content td:first-child"
+      :grid-column "1 / -1")
+    '("#nyxt-panel-content :is(td:first-child, td:first-child a)"
+      :white-space "normal"
+      :overflow-wrap "break-word")
+    '("#nyxt-panel-content td:first-child a"
+      :color "inherit")
+    '("#nyxt-panel-content td:nth-child(2)"
+      :font-weight "600")
+    `("#nyxt-panel-content :is(td:nth-child(n+3), ul.multiline .detail)"
       :font-size "11px"
-      :color ,theme:primary-color)
-    `("#nyxt-panel-content table tbody tr:not(.group):hover"
-      :background-color ,theme:background-color-
-      :box-shadow "none")
-    '("#nyxt-panel-content table tbody tr:not(.group):hover td"
-      :background-color "transparent"
-      :border-radius "0"
-      :box-shadow "none")
-    '("#nyxt-panel-content table tbody tr:not(.group):has(+ tr:not(.group):hover)"
-      :box-shadow "none")
-    `("p.empty"
-      :margin "0"
-      :padding-left "17px"
-      :font-size "17px"
-      :line-height "24px"
       :color ,theme:primary-color)))
 
 (defmethod style :around ((panel panel-buffer))

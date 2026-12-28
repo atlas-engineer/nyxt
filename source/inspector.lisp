@@ -83,7 +83,7 @@ In case it's `scalar-p', simply print it."
     (spinneret:with-html-string
       (cond
         (table-p
-         (:table
+         (:table :class "list"
           (:tbody
            (:tr
             (dotimes (i length)
@@ -143,7 +143,7 @@ values in help buffers, REPL and elsewhere."))
        (compact-p
         (:raw (compact-listing value :table-p t)))
        ((types:association-list-p value)
-        (:table
+        (:table :class "list"
          (unless compact-p
            (:caption "Association list"))
          (:thead
@@ -166,7 +166,7 @@ values in help buffers, REPL and elsewhere."))
                    unless (keywordp val)
                      do (setf all-values-keywords? nil)
                    finally (return (not all-values-keywords?))))
-        (:table
+        (:table :class "list"
          (unless compact-p
            (:caption "Property list"))
          (:thead (loop for key in value by #'cddr
@@ -190,7 +190,7 @@ values in help buffers, REPL and elsewhere."))
       (t (:div
           :style "overflow-x: auto"
           (case (length (array-dimensions value))
-            (1 (:table
+            (1 (:table :class "list"
                 (unless compact-p
                   (:caption "Array")
                   (:thead
@@ -200,7 +200,7 @@ values in help buffers, REPL and elsewhere."))
                  (:tr
                   (loop for e across value
                         collect (:td (:raw (value->html e t))))))))
-            (2 (:table
+            (2 (:table :class "list"
                 (:tbody
                  (loop with height = (array-dimension value 0)
                        and width = (array-dimension value 1)
@@ -230,7 +230,7 @@ values in help buffers, REPL and elsewhere."))
           (:raw (call-next-method)))
          ((and compact-p (> (hash-table-count value) *inspector-print-length*))
           (:raw (link-to value)))
-         (t (:table
+         (t (:table :class "list"
              (unless compact-p
                (:caption "Hash-table"))
              (:thead (dolist (key keys)

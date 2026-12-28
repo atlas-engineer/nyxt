@@ -442,25 +442,6 @@ to the next."
           :color ,theme:primary-color)
         '(.page
           :max-width "800px")
-        '("table.settings"
-          :width "100%"
-          :margin "0"
-          :border "none"
-          :border-radius "0"
-          :border-collapse "separate"
-          :border-spacing "0"
-          :table-layout "auto")
-        `("table.settings th, table.settings td"
-          :border "none"
-          :border-radius "0"
-          :background-color "transparent"
-          :color ,theme:on-background-color
-          :font-size "17px"
-          :font-weight "400"
-          :line-height "24px"
-          :text-align "left"
-          :vertical-align "middle"
-          :padding "0")
         '("table.settings td.setting"
           :height "55px"
           :padding "7px 17px 7px 0"
@@ -473,15 +454,6 @@ to the next."
           :overflow "hidden"
           :text-overflow "ellipsis"
           :white-space "nowrap")
-        '("table.settings td.setting span.name"
-          :height "24px"
-          :font-size "17px"
-          :line-height "24px")
-        `("table.settings td.setting span.detail"
-          :height "17px"
-          :font-size "11px"
-          :line-height "17px"
-          :color ,theme:primary-color)
         '("table.settings td.control"
           :width "1%"
           :height "55px"
@@ -489,25 +461,6 @@ to the next."
           :text-align "right"
           :white-space "nowrap"
           :overflow "visible")
-        `("table.settings tbody td"
-          :box-shadow ,(format nil "inset 0 -1px 0 ~a" theme:background-color-))
-        '("table.settings tbody tr:last-child td"
-          :box-shadow "none")
-        '("table.settings tbody tr:has(+ tr.group) td"
-          :box-shadow "none")
-        `("table.settings tr.group th"
-          :height "auto"
-          :padding "55px 0 7px"
-          :font-size "24px"
-          :font-weight "600"
-          :line-height "37px"
-          :color ,theme:on-background-color
-          :background-color "transparent"
-          :box-shadow "none"
-          :overflow "visible"
-          :white-space "normal")
-        '("table.settings tbody tr.group:first-of-type th"
-          :padding-top "17px")
         `("table.settings .radio-div"
           :display "inline-flex"
           :align-items "center"

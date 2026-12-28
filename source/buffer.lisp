@@ -23,6 +23,14 @@ Should be redefined by the renderer."))
   "The default modes for unspecialized buffers.
 This is useful when there is no current buffer.")
 
+(export-always 'panel-bar-background)
+(-> panel-bar-background (theme:theme) string)
+(defun panel-bar-background (theme)
+  "Return the frosted fill shared by panel title bars and current list rows."
+  (format nil "color-mix(in srgb, color-mix(in srgb, ~a 95%, ~a) 70%, transparent)"
+          (theme:background-color- theme)
+          (theme:on-background-color theme)))
+
 (define-class buffer (renderer-buffer)
   ((default-modes
     %default-modes
@@ -166,7 +174,7 @@ inherited from the superclasses.")
         :margin-top "0")
       ;; Name over detail. 7 + 24 + 17 + 7 = 55, so every row is one height.
       ;; The row runs 17px past the text, and a hairline sits on the text edge.
-      '(ul.list
+      '("ul.list, .list-heading"
         :list-style "none"
         :margin "0 -17px"
         :padding "0")
@@ -175,6 +183,24 @@ inherited from the superclasses.")
         :height "55px"
         :margin "0"
         :padding "0")
+      '("ul.multiline > li"
+        :height "auto"
+        :min-height "28px"
+        :padding "17px"
+        :border-radius "7px")
+      '("ul.multiline > li:first-child"
+        :padding-top "0")
+      '("ul.multiline > li:not(:first-child)"
+        :min-height "45px")
+      '("ul.multiline > li:last-child"
+        :padding-bottom "0")
+      '("ul.multiline p"
+        :margin "7px 0 0"
+        :overflow-wrap "anywhere")
+      '("ul.multiline p:first-child"
+        :margin-top "0")
+      `("ul.multiline .detail"
+        :color ,theme:primary-color)
       `("ul.list > li:not(:last-child)::after"
         :content ""
         :position "absolute"
@@ -183,35 +209,48 @@ inherited from the superclasses.")
         :left "17px"
         :height "1px"
         :background-color ,theme:background-color-)
-      `("ul.list a"
+      `("ul.list a, .list-heading"
         :display "block"
-        :box-sizing "border-box"
         :height "55px"
         :padding "7px 17px"
         :border-radius "7px"
         :text-decoration "none"
         :color ,theme:on-background-color)
-      `("ul.list a:hover"
-        :background-color ,theme:background-color-
+      `("ul.list:not(.with-buffer-history) > li:hover > a, a.list-heading:hover, ul.multiline > li:hover"
+        :background-color ,theme:background-color-)
+      `("ul.list:not(.with-buffer-history) > li.current > a"
+        :background-color ,(panel-bar-background theme:theme)
+        :backdrop-filter "saturate(180%) blur(20px)"
+        :-webkit-backdrop-filter "saturate(180%) blur(20px)")
+      '("ul.list > li:is(:hover, .current) > a, a.list-heading:hover"
         :opacity "1")
-      `("ul.list a:focus-visible"
+      '("ul.list > li.current > a span:first-of-type, .list-heading span:first-of-type"
+        :font-weight "600")
+      '("ul.list > li:is(:hover, .current)::after, ul.list > li:has(+ li:is(:hover, .current))::after"
+        :background-color "transparent")
+      `("ul.list a:focus-visible, a.list-heading:focus-visible, table.list td a:focus-visible"
         :outline "2px solid"
         :outline-color ,theme:action-color
         :outline-offset "2px"
         :opacity "1")
-      '("ul.list a span"
+      '("ul.list a span, .list-heading span, table.list td > a:only-child"
         :display "block"
         :white-space "nowrap"
         :overflow "hidden"
         :text-overflow "ellipsis")
-      '("ul.list a span:first-of-type"
+      '("ul.list a span:first-of-type, .list-heading span:first-of-type, table td span.name"
         :height "24px"
         :font-size "17px"
         :line-height "24px")
-      `("ul.list a span:last-of-type"
+      `("ul.list a span:last-of-type, .list-heading span:last-of-type, table td span.detail"
         :height "17px"
         :font-size "11px"
         :line-height "17px"
+        :color ,theme:primary-color)
+      `("p.empty"
+        :margin "0"
+        :font-size "17px"
+        :line-height "24px"
         :color ,theme:primary-color)
       `(hr
         :background-color ,theme:secondary-color
@@ -320,35 +359,68 @@ inherited from the superclasses.")
         :border-radius "8px"
         :overflow "auto"
         :padding "12px")
-      '("table"
-        :border-radius "2px"
-        :border-spacing "0"
-        :width "100%")
       `("pre, p code"
         :color ,theme:on-background-color
         :background-color ,theme:background-color-)
       '("a code"
         :text-decoration underline)
-      `("table, th, td"
-        :border-color ,theme:primary-color
-        :border-width "1px"
-        :border-style "solid"
-        :background-color ,theme:background-color
+      '(table
+        :width "100%"
+        :border-collapse "separate"
+        :border-spacing "0")
+      `("th, td"
+        :padding "0 17px 0 0"
+        :text-align "left"
+        :vertical-align "middle"
+        :font-size "17px"
+        :line-height "24px"
         :color ,theme:on-background-color)
-      '("td, th"
-        :padding "6px")
+      '("th:last-child, td:last-child"
+        :padding-right "0")
       `(th
-        :background-color ,theme:primary-color
-        :color ,theme:on-primary-color
-        :text-align "left")
-      '("th:first-of-type"
-        :border-top-left-radius "1px")
-      '("th:last-of-type"
-        :border-top-right-radius "1px")
-      '("tr:last-of-type td:first-of-type"
-        :border-bottom-left-radius "2px")
-      '("tr:last-of-type td:last-of-type"
-        :border-bottom-right-radius "2px")
+        :padding-bottom "7px"
+        :font-size "11px"
+        :font-weight "600"
+        :line-height "17px"
+        :color ,theme:primary-color)
+      `("thead th"
+        :position "sticky"
+        :top "0"
+        :z-index "1"
+        :white-space "nowrap"
+        :background-color ,theme:background-color)
+      `("tr.group th"
+        :padding "55px 0 7px"
+        :font-size "24px"
+        :line-height "37px"
+        :color ,theme:on-background-color)
+      '("tr.group:first-child th"
+        :padding-top "17px")
+      `("tbody tr:not(:last-child):not(:has(+ tr.group)) > td"
+        :box-shadow ,(format nil "inset 0 -1px 0 ~a" theme:background-color-))
+      '("table.list td"
+        :height "44px"
+        :white-space "nowrap"
+        :overflow "hidden"
+        :text-overflow "ellipsis")
+      '("table.list td.emphasis"
+        :font-weight "600")
+      `("table.list td.detail"
+        :color ,theme:primary-color)
+      '("table.list td a"
+        :color "inherit"
+        :text-decoration "none"
+        :opacity "1")
+      `("table.list tbody tr:hover > td"
+        :background-color ,theme:background-color-)
+      '("table.list tbody tr:is(:hover, :has(+ tr:hover)) > td"
+        :box-shadow "none")
+      '("table.list tbody tr:hover > td:first-child"
+        :border-top-left-radius "7px"
+        :border-bottom-left-radius "7px")
+      '("table.list tbody tr:hover > td:last-child"
+        :border-top-right-radius "7px"
+        :border-bottom-right-radius "7px")
       '("table.resizable-table th"
         :resize "horizontal"
         :overflow "auto")

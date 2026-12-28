@@ -150,11 +150,7 @@ The list element keeps a row it has already built."
                     (render-expedition mode)))))
     (define-setf-handler expedition-mode index mode redraw)
     (define-setf-handler expedition-mode urls mode redraw))
-  (define-setf-handler window buffer mode
-    (lambda (window)
-      (when (and (buffer mode)
-                 (eq window (window (buffer mode))))
-        (show-expedition mode))))
+  (follow-window-buffer mode #'show-expedition)
   (show-expedition mode))
 
 (defmethod disable ((mode expedition-listing-mode) &key)
@@ -169,23 +165,6 @@ The list element keeps a row it has already built."
     (show-expedition mode)
     (user-interface:connect listing %buffer%)
     (spinneret:with-html-string
-      (:nstyle
-        `("ul.list > li.current > a"
-          :background-color ,(panel-bar-background theme:theme)
-          :backdrop-filter "saturate(180%) blur(20px)"
-          :-webkit-backdrop-filter "saturate(180%) blur(20px)"
-          :opacity "1")
-        '("ul.list > li.current > a span:first-of-type"
-          :font-weight "600")
-        '("ul.list > li.current::after"
-          :background-color "transparent")
-        '("ul.list > li:has(+ li.current)::after"
-          :background-color "transparent")
-        `("p.empty"
-          :margin "0"
-          :font-size "17px"
-          :line-height "24px"
-          :color ,theme:primary-color))
       (render-menu 'expedition-listing-mode %buffer%)
       (:h1 "Expedition")
       (user-interface:to-html listing))))
