@@ -221,40 +221,10 @@ Helper bundles are named after the nyxt executable."
           (setf (cef:locales-dir-path interface) locales)))))
   nil)
 
-(-> parse-srgb-color (string) (or null cl-colors-ng:rgb))
-(defun parse-srgb-color (color)
-  "Parse a CSS `color(srgb R G B ...)' string into an RGB color, or NIL."
-  (let ((trimmed (str:trim color)))
-    (when (and (str:starts-with-p "color(srgb " trimmed :ignore-case t)
-               (str:ends-with-p ")" trimmed))
-      (let* ((body (subseq trimmed (length "color(srgb ") (1- (length trimmed))))
-             (tokens (sera:tokens (first (str:split "/" body)))))
-        (when (= (length tokens) 3)
-          (let ((channels (mapcar (lambda (token)
-                                    (ignore-errors (uiop:safe-read-from-string token)))
-                                  tokens)))
-            (when (every #'realp channels)
-              (cl-colors-ng:rgb (alex:clamp (float (first channels) 1.0) 0.0 1.0)
-                                (alex:clamp (float (second channels) 1.0) 0.0 1.0)
-                                (alex:clamp (float (third channels) 1.0) 0.0 1.0)))))))))
-
-(-> css-color-argb (string) (unsigned-byte 32))
-(defun css-color-argb (color)
-  "Return COLOR as an opaque ARGB integer, or 0 when COLOR cannot be read."
-  (let ((rgb (or (ignore-errors (cl-colors-ng:as-rgb color))
-                 (parse-srgb-color color))))
-    (if rgb
-        (logior #xff000000
-                (ash (round (* 255 (cl-colors-ng:rgb-red rgb))) 16)
-                (ash (round (* 255 (cl-colors-ng:rgb-green rgb))) 8)
-                (round (* 255 (cl-colors-ng:rgb-blue rgb))))
-        0)))
-
-(-> css-color-argb-alpha (string real) (unsigned-byte 32))
-(defun css-color-argb-alpha (color alpha)
-  "Return COLOR with ALPHA in [0, 1] as an ARGB integer, or 0 when unreadable."
-  (let ((rgb (or (ignore-errors (cl-colors-ng:as-rgb color))
-                 (parse-srgb-color color)))
+(-> css-color-argb (string &optional real) (unsigned-byte 32))
+(defun css-color-argb (color &optional (alpha 1))
+  "Return COLOR as ARGB, overriding its opacity with ALPHA, or 0 when unreadable."
+  (let ((rgb (theme:parse-css-color color))
         (a (round (* 255 (alex:clamp (float alpha 1.0) 0.0 1.0)))))
     (if (and rgb (plusp a))
         (logior (ash a 24)
@@ -1596,10 +1566,10 @@ returns to the message loop."
                             :corner-radius corner-radius
                             :blur-radius blur-radius
                             :tint-color (if (stringp tint-color)
-                                            (css-color-argb-alpha tint-color (or tint-alpha 0.0))
+                                            (css-color-argb tint-color (or tint-alpha 0.0))
                                             (or tint-color 0))
                             :border-color (if (stringp border-color)
-                                              (css-color-argb-alpha border-color (or border-alpha 0.0))
+                                              (css-color-argb border-color (or border-alpha 0.0))
                                               (or border-color 0)))))
 
 (defmethod ffi-height ((window cef-window))

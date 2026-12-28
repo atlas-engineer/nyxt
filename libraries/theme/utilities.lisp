@@ -3,21 +3,41 @@
 
 (in-package :theme)
 
+(serapeum:-> parse-css-color ((or null string))
+             (values (or null cl-colors-ng:rgb) &optional boolean))
+(export-always 'parse-css-color)
+(defun parse-css-color (color)
+  "Return COLOR as an RGB color with alpha, or NIL if unreadable.
+The second value is true for CSS `color(srgb ...)' syntax."
+  (when color
+    (let ((color (serapeum:trim-whitespace color))
+          (prefix "color(srgb "))
+      (handler-case
+          (if (and (serapeum:string-prefix-p prefix color)
+                   (serapeum:string-suffix-p ")" color))
+              (destructuring-bind (rgb &optional alpha)
+                  (serapeum:split-sequence #\/ color :start (length prefix)
+                                                     :end (1- (length color)))
+                (destructuring-bind (r g b) (serapeum:tokens rgb)
+                  (flet ((channel (token)
+                           (alexandria:clamp (serapeum:parse-float token) 0 1)))
+                    (values (cl-colors-ng:rgb
+                             (channel r) (channel g) (channel b)
+                             (if alpha (channel (serapeum:trim-whitespace alpha)) 1))
+                            t))))
+              (values (cl-colors-ng:as-rgb color :errorp nil)))
+        (error () nil)))))
+
 (serapeum:-> color-rgb-bytes ((or null string)) (values list &optional))
 (export-always 'color-rgb-bytes)
 (defun color-rgb-bytes (color)
   "Return the red, green, and blue bytes of COLOR, or NIL if it is unreadable or not opaque."
-  (when color
-    (let ((rgb (handler-case
-                   (cl-colors-ng:as-rgb (string-trim '(#\Space #\Tab #\Newline #\Return #\Page)
-                                                     color)
-                                        :errorp nil)
-                 (error () nil))))
-      (when (and rgb (= (cl-colors-ng:rgb-alpha rgb) 1))
-        (flet ((channel-byte (value) (round (* 255 value))))
-          (list (channel-byte (cl-colors-ng:rgb-red rgb))
-                (channel-byte (cl-colors-ng:rgb-green rgb))
-                (channel-byte (cl-colors-ng:rgb-blue rgb))))))))
+  (let ((rgb (parse-css-color color)))
+    (when (and rgb (= (cl-colors-ng:rgb-alpha rgb) 1))
+      (flet ((channel-byte (value) (round (* 255 value))))
+        (list (channel-byte (cl-colors-ng:rgb-red rgb))
+              (channel-byte (cl-colors-ng:rgb-green rgb))
+              (channel-byte (cl-colors-ng:rgb-blue rgb)))))))
 
 (serapeum:-> relative-luminance ((or string integer cl-colors-ng:rgb cl-colors-ng:hsv))
              real)
