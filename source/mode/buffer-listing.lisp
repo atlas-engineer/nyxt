@@ -175,13 +175,19 @@ Hosts `list-buffers' page."
       (sera:synchronized (callbacks)
         (dolist (id ids) (remhash id callbacks))))))
 
+(defmethod buffer-open-id ((buffer buffer))
+  (format nil "nyxt-buffer-open-~d" (id buffer)))
+
+(defmethod buffer-heading ((buffer buffer) address)
+  (if (str:emptyp (title buffer)) address (title buffer)))
+
 (defun buffer-row (mode buffer)
   "Render BUFFER once for the current list or grid view."
   (let* ((host (buffer mode))
          (grid-p (eq (view mode) :grid))
          (current-p (current-row-p mode buffer))
          (address (render-url (url buffer)))
-         (heading (if (str:emptyp (title buffer)) address (title buffer)))
+         (heading (buffer-heading buffer address))
          (ids '()))
     (flet ((action (title callback)
              (let ((id (princ-to-string (new-id))))
@@ -202,7 +208,7 @@ Hosts `list-buffers' page."
               (unless (or grid-p (panel-buffer-p host))
                 (buffer-history-strip buffer host #'action))
               (:tag :name (if grid-p :button :a)
-                    :class "open" :id (format nil "nyxt-buffer-open-~d" (id buffer))
+                    :class "open" :id (buffer-open-id buffer)
                     :attrs (if grid-p (list :type "button" :aria-label heading)
                                (list :href "#" :title address))
                     :onclick (action "switch-buffer"
@@ -220,6 +226,24 @@ Hosts `list-buffers' page."
                        :onclick (action "close-buffer" (lambda () (delete-buffer :buffers buffer)))
                 "×"))
        :callback-ids ids))))
+
+(defmethod update-buffer-title ((mode buffer-listing-mode) (buffer document-buffer))
+  "Keep click targets in place between mouse down and mouse up."
+  (bt:with-lock-held ((listing-lock mode))
+    (when (find buffer (user-interface:items (listing mode)))
+      (let* ((address (render-url (url buffer)))
+             (heading (buffer-heading buffer address)))
+        (ps-eval :buffer (buffer mode) :async t
+          (let ((node (ps:chain document (get-element-by-id (ps:lisp (buffer-open-id buffer)))))
+                (title (ps:lisp heading)))
+            (when (and node (string= (ps:@ location protocol) "nyxt:"))
+              (ps:chain (nyxt/ps:qsa node ".title, .placeholder")
+                        (for-each (lambda (label) (setf (ps:@ label text-content) title))))
+              (setf (ps:@ (nyxt/ps:qs node ".address") text-content)
+                    (ps:lisp (if (string= heading address) "" address)))
+              (when (ps:chain node (has-attribute "aria-label"))
+                (ps:chain node (set-attribute "aria-label" title)))
+              (hide-buffer-history-preview))))))))
 
 (defun buffer-stamp (mode buffer)
   "Return the data that would change BUFFER's row or card."
@@ -258,7 +282,8 @@ Hosts `list-buffers' page."
            (declare (ignore _))
            (render-buffers mode)))
     (define-setf-handler document-buffer url mode #'redraw)
-    (define-setf-handler document-buffer title mode #'redraw)
+    (define-setf-handler document-buffer title mode
+      (lambda (buffer) (update-buffer-title mode buffer)))
     (define-setf-handler browser buffers mode #'redraw)
     (follow-window-buffer mode #'render-buffers)
     (unless (panel-buffer-p (buffer mode))

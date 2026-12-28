@@ -320,6 +320,23 @@
   (nyxt:ps-eval :buffer buffer
     (ps:chain (nyxt/ps:qs document (ps:lisp selector)) (click))))
 
+(define-test buffer-panel-keeps-click-targets-on-title-change ()
+  (with-page ((home-url) "The lighthouse keeper" :page-title "Gazette")
+    (let* ((window (nyxt:current-window))
+           (panel (nyxt/mode/buffer-listing:toggle-buffer-listing-panel window t)))
+      (unwind-protect
+           (progn
+             (wait-for-text "Gazette" :buffer panel)
+             (nyxt:ps-eval :buffer panel
+               (setf (ps:@ window link) (nyxt/ps:qs document "li.current .open")
+                     (ps:@ window button) (nyxt/ps:qs document "li.current .close")))
+             (setf (nyxt:title (current-page)) "Renamed")
+             (wait-for-text "Renamed" :buffer panel)
+             (assert-true (nyxt:ps-eval :buffer panel
+                            (and (ps:@ window link is-connected)
+                                 (ps:@ window button is-connected)))))
+        (nyxt/mode/buffer-listing:toggle-buffer-listing-panel window nil)))))
+
 (defun open-buffer-grid ()
   (let ((grid (nyxt/mode/buffer-listing:list-buffers-grid)))
     (wait-until (lambda ()
