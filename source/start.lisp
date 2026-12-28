@@ -446,7 +446,7 @@ The running Nyxt keeps the default socket, history, and `~/.cache/cl-cef'."
 (defun restore-independent-context ()
   "Put back `XDG_DATA_HOME' saved by `prepare-independent-context'."
   (when *independent-cache-path*
-    (setf (uiop:getenv "XDG_DATA_HOME") (or *independent-context* "")
+    (setf (uiop:getenv "XDG_DATA_HOME") *independent-context*
           *independent-context* nil
           *independent-cache-path* nil)))
 
