@@ -5,47 +5,6 @@
   (:documentation "Package for `buffer-listing-mode', mode for buffer listing."))
 (in-package :nyxt/mode/buffer-listing)
 
-(-> shown-buffer (buffer) (maybe buffer))
-(defun shown-buffer (listing-buffer)
-  "Return the buffer shown in the window LISTING-BUFFER belongs to.
-A panel belongs to the window it is attached to. Any other buffer belongs to
-the window that shows it."
-  (when-let ((window (and listing-buffer (window listing-buffer))))
-    (let ((current (buffer window)))
-      (when (and current (not (dead-buffer-p current)))
-        current))))
-
-(defvar *listing-actions* nil)
-(defvar *previous-listing-actions* nil)
-
-(defun listing-action (listing-buffer key title callback)
-  "Register CALLBACK for this view, keeping the URL of an unchanged action."
-  (let ((id (or (gethash key *previous-listing-actions*)
-                (princ-to-string (new-id)))))
-    (setf (gethash key *listing-actions*) id)
-    (ps:ps
-      (nyxt/ps:lisp-eval (:id id :title title :buffer listing-buffer)
-        (lambda () (funcall callback))))))
-
-(defun discard-listing-actions (listing-buffer previous current)
-  (when (plusp (hash-table-count previous))
-    (let ((callbacks (nyxt::lisp-url-callbacks listing-buffer)))
-      (sera:synchronized (callbacks)
-        (maphash (lambda (key id)
-                   (unless (gethash key current)
-                     (remhash id callbacks)))
-                 previous)))))
-
-(defun buffer-action (listing-buffer buffer action)
-  (listing-action listing-buffer (list action buffer)
-                  (ecase action (:open "switch-buffer") (:close "close-buffer"))
-                  (lambda ()
-                    (unless (dead-buffer-p buffer)
-                      (ecase action
-                        (:open (when-let ((window (window listing-buffer)))
-                                 (ffi-window-set-buffer window buffer :focus t)))
-                        (:close (delete-buffer :buffers buffer)))))))
-
 (defun show-buffer-history-preview ()
   (ps:ps
     (let ((preview (nyxt/ps:qs document "#buffer-history-preview"))
@@ -81,81 +40,34 @@ the window that shows it."
      (when preview
        (setf (ps:@ preview hidden) t))))
 
-(defun buffer-history-strip (buffer listing-buffer)
+(defun buffer-history-strip (buffer listing-buffer action)
   "Draw up to three saved viewports of BUFFER, newest on the right."
   (let* ((slots 3)
          (visits (nyxt/mode/history:buffer-visits buffer slots :with-viewport-p t)))
-    (make-instance
-     'user-interface:element
-     :id (format nil "buffer-history-~d" (id buffer))
-     :html-class "buffer-history-strip"
-     :attributes '(:aria-label "Buffer history")
-     :raw (spinneret:with-html-string
-            (loop repeat slots
-                  do (spinneret:with-html
-                       (if-let ((entry (pop visits)))
-                           (let ((bytes (nyxt/mode/history:viewport-snapshot entry)))
-                             (:button :class "buffer-history-thumbnail"
-                                      :type "button"
-                                      :aria-label (render-url (url entry))
-                                      :attrs (list :onmouseenter (show-buffer-history-preview)
-                                                   :onmouseleave
-                                                   (ps:ps (hide-buffer-history-preview)))
-                                      :onfocus (show-buffer-history-preview)
-                                      :onblur (ps:ps (hide-buffer-history-preview))
-                                      :onclick (listing-action
-                                                listing-buffer (list :visit buffer entry)
-                                                "open-buffer-history-visit"
+    (spinneret:with-html
+      (:div :id (format nil "buffer-history-~d" (id buffer))
+            :class "buffer-history-strip" :aria-label "Buffer history"
+        (loop repeat slots
+              do (spinneret:with-html
+                   (if-let ((visit (pop visits)))
+                     (:button :class "buffer-history-thumbnail" :type "button"
+                              :aria-label (render-url (url visit))
+                              :attrs (list :onmouseenter (show-buffer-history-preview)
+                                           :onmouseleave (ps:ps (hide-buffer-history-preview)))
+                              :onfocus (show-buffer-history-preview)
+                              :onblur (ps:ps (hide-buffer-history-preview))
+                              :onclick (funcall action "open-buffer-history-visit"
                                                 (lambda ()
                                                   (when-let ((window (window listing-buffer)))
                                                     (nyxt/mode/history:reopen-buffer-visit
-                                                     buffer entry window))))
-                               (:img :alt "" :loading "lazy"
-                                     :src (nyxt/mode/history:viewport-snapshot-url bytes))))
-                           (:figure :class "buffer-history-thumbnail placeholder"
-                                    :aria-hidden "true"))))))))
+                                                     buffer visit window))))
+                       (:img :alt "" :loading "lazy"
+                             :src (nyxt/mode/history:viewport-snapshot-url
+                                   (nyxt/mode/history:viewport-snapshot visit))))
+                     (:figure :class "buffer-history-thumbnail placeholder"
+                              :aria-hidden "true"))))))))
 
-(-> buffer-row (buffer buffer) t)
-(defun buffer-row (buffer listing-buffer)
-  "Return a row for BUFFER: its title, its address, and a close control.
-The row of the buffer shown in LISTING-BUFFER's window is marked current."
-  (let* ((url (render-url (url buffer)))
-         (title (title buffer))
-         (heading (if (str:emptyp title) url title))
-         (detail (unless (string= heading url)
-                   url))
-         (current-p (eq buffer (shown-buffer listing-buffer))))
-    (make-instance
-     'user-interface:element
-     :tag :li
-     :html-class (when current-p "current")
-     :attributes (when current-p '(:aria-current "true"))
-     :children
-     (append
-      (unless (panel-buffer-p listing-buffer)
-        (list (buffer-history-strip buffer listing-buffer)))
-      (list (make-instance 'user-interface:element
-                          :tag :a
-                          :title (or detail heading)
-                          :attributes '(:href "#")
-                          :action (uiop:strcat
-                                   (ps:ps (ps:chain event (prevent-default)))
-                                   (buffer-action listing-buffer buffer :open))
-                          :children
-                          (list (make-instance 'user-interface:element
-                                               :tag :span
-                                               :text heading)
-                                (make-instance 'user-interface:element
-                                               :tag :span
-                                               :text (or detail ""))))
-           (make-instance 'user-interface:button
-                          :html-class "close"
-                          :alt-text "Close"
-                          :text "×"
-                          :attributes '(:type "button")
-                          :action (buffer-action listing-buffer buffer :close)))))))
-
-(define-class buffer-listing-element (user-interface:element)
+(define-class buffer-listing-element (user-interface:dynamic-element)
   ()
   (:documentation "A buffer list that updates saved viewports only on an internal page."))
 
@@ -205,7 +117,6 @@ Hosts `list-buffers' page."
                    :text "No buffers.")
     :export nil
     :documentation "The list or grid shown on `list-buffers'.")
-   (listing-actions (make-hash-table :test 'equal) :export nil)
    (listing-lock (bt:make-lock "List Buffers") :export nil)
    (view
     :list
@@ -221,80 +132,150 @@ Hosts `list-buffers' page."
       *buffers-grid-keyscheme-map*
       (call-next-method)))
 
-(-> render-buffers (buffer-listing-mode) t)
+(defun listing-buffers ()
+  "Return the open buffers in List Buffers order."
+  (reverse (buffer-list)))
+
+(defun current-row-p (mode buffer)
+  "Highlight the grid selection or the buffer shown in the listing's window."
+  (let ((host (buffer mode)))
+    (eq buffer (cond ((eq (view mode) :grid) (selected-buffer mode))
+                     ((panel-buffer-p host) (buffer-beside-panel host))
+                     ((window host) host)))))
+
+(defun buffer-grid-snapshot (buffer)
+  "Return BUFFER's saved viewport, or NIL."
+  (or (and (web-buffer-p buffer)
+           (visible-snapshot buffer))
+      (when-let ((visit (first (nyxt/mode/history:buffer-visits buffer 1 :with-viewport-p t))))
+        (nyxt/mode/history:viewport-snapshot visit))))
+
+(defun buffer-grid-selection (mode buffers)
+  "Keep the selected buffer, falling back to the most recently shown tab."
+  (unless (member (selected-buffer mode) buffers)
+    (setf (selected-buffer mode)
+          (or (loop with recent = nil
+                    for buffer in buffers
+                    unless (eq buffer (buffer mode))
+                      when (or (not recent)
+                               (time:timestamp> (nyxt::last-access buffer)
+                                                (nyxt::last-access recent)))
+                        do (setf recent buffer)
+                    finally (return recent))
+              (first buffers))))
+  (selected-buffer mode))
+
+(define-class buffer-listing-row (user-interface:element)
+  ((callback-ids '() :export nil))
+  (:documentation "A list row or grid card that owns its Lisp callbacks."))
+
+(defmethod user-interface:disconnect :before ((row buffer-listing-row))
+  (when-let ((ids (shiftf (callback-ids row) nil)))
+    (let ((callbacks (nyxt::lisp-url-callbacks (user-interface:buffer row))))
+      (sera:synchronized (callbacks)
+        (dolist (id ids) (remhash id callbacks))))))
+
+(defun buffer-row (mode buffer)
+  "Render BUFFER once for the current list or grid view."
+  (let* ((host (buffer mode))
+         (grid-p (eq (view mode) :grid))
+         (current-p (current-row-p mode buffer))
+         (address (render-url (url buffer)))
+         (heading (if (str:emptyp (title buffer)) address (title buffer)))
+         (ids '()))
+    (flet ((action (title callback)
+             (let ((id (princ-to-string (new-id))))
+               (push id ids)
+               (ps:ps
+                 (ps:chain event (prevent-default))
+                 (nyxt/ps:lisp-eval (:id id :title title :buffer host)
+                   (lambda () (unless (dead-buffer-p buffer) (funcall callback))))))))
+      (make-instance
+       'buffer-listing-row :buffer host
+       :tag (if grid-p :div :li)
+       :id (format nil "nyxt-buffer-card-~d" (id buffer))
+       :html-class (if grid-p
+                       (if current-p "nyxt-buffer-card selected" "nyxt-buffer-card")
+                       (when current-p "current"))
+       :attributes (when (and current-p (not grid-p)) '(:aria-current "true"))
+       :raw (spinneret:with-html-string
+              (unless (or grid-p (panel-buffer-p host))
+                (buffer-history-strip buffer host #'action))
+              (:tag :name (if grid-p :button :a)
+                    :class "open" :id (format nil "nyxt-buffer-open-~d" (id buffer))
+                    :attrs (if grid-p (list :type "button" :aria-label heading)
+                               (list :href "#" :title address))
+                    :onclick (action "switch-buffer"
+                                     (lambda ()
+                                       (when-let ((window (window host)))
+                                         (ffi-window-set-buffer window buffer :focus t))))
+                (when grid-p
+                  (if-let ((bytes (buffer-grid-snapshot buffer)))
+                    (:img :alt "" :src (nyxt/mode/history:viewport-snapshot-url bytes))
+                    (:span :class "placeholder" heading)))
+                (:span :class "title" heading)
+                (:span :class "address" (unless (string= heading address) address)))
+              (:button :class "close" :type "button" :aria-label "Close" :title "Close"
+                       :id (format nil "nyxt-buffer-close-~d" (id buffer))
+                       :onclick (action "close-buffer" (lambda () (delete-buffer :buffers buffer)))
+                "×"))
+       :callback-ids ids))))
+
+(defun buffer-stamp (mode buffer)
+  "Return the data that would change BUFFER's row or card."
+  (list (view mode) (title buffer) (render-url (url buffer)) (current-row-p mode buffer)
+        (cond ((eq (view mode) :grid) (buffer-grid-snapshot buffer))
+              ((not (panel-buffer-p (buffer mode)))
+               (when-let ((history (find-mode buffer 'nyxt/mode/history:history-mode)))
+                 (nyxt/mode/history:viewport-revision history))))))
+
 (defun render-buffers (mode)
-  "Show the buffers in MODE, oldest first."
-  (let ((listing-buffer (buffer mode))
+  "Show the buffers in MODE, oldest first, reusing unchanged rows."
+  (let ((host (buffer mode))
         (element (listing mode)))
-    (when (and *browser* listing-buffer (not (dead-buffer-p listing-buffer)))
+    (when (and *browser* host (not (dead-buffer-p host)))
       (bt:with-lock-held ((listing-lock mode))
         (let ((buffers (listing-buffers))
-              (*previous-listing-actions* (listing-actions mode))
-              (*listing-actions* (make-hash-table :test 'equal)))
+              (grid-p (eq (view mode) :grid)))
+          (when grid-p (buffer-grid-selection mode buffers))
+          ;; A page reload clears the callbacks, invalidating even unchanged rows.
+          (when (zerop (hash-table-count (nyxt::lisp-url-callbacks host)))
+            (user-interface:clear-dynamic-nodes element))
           (user-interface:batch (element)
-            (setf (user-interface:attributes element)
-                  (list :data-view (if (eq (view mode) :grid) "grid" "list")))
-            (cond
-              ((eq (view mode) :grid)
-               (setf (user-interface:tag element) :div
-                     (user-interface:html-class element) "buffer-grid"
-                     (user-interface:children element) nil
-                     (user-interface:raw element) (buffer-grid-cards-html mode buffers)))
-              (buffers
-               (setf (user-interface:tag element) :ul
-                     (user-interface:html-class element) (if (panel-buffer-p listing-buffer)
-                                                            "list"
-                                                            "list with-buffer-history")
-                     (user-interface:raw element) nil
-                     (user-interface:children element)
-                     (mapcar (lambda (buffer) (buffer-row buffer listing-buffer)) buffers)))
-              (t
-               (setf (user-interface:tag element) :p
-                     (user-interface:html-class element) "empty"
-                     (user-interface:children element) nil
-                     (user-interface:raw element) nil))))
-          (discard-listing-actions listing-buffer *previous-listing-actions* *listing-actions*)
-          (setf (listing-actions mode) *listing-actions*))))))
+            (setf (user-interface:attributes element) (list :data-view (if grid-p "grid" "list"))
+                  (user-interface:tag element) (cond (grid-p :div) (buffers :ul) (t :p))
+                  (user-interface:html-class element) (cond (grid-p "buffer-grid")
+                                                            ((null buffers) "empty")
+                                                            ((panel-buffer-p host) "list")
+                                                            (t "list with-buffer-history"))
+                  (user-interface:items element) buffers)))))))
 
 (defmethod enable ((mode buffer-listing-mode) &key)
-  "Keep MODE's list in step with the buffers.
-The handlers are the ones `status-buffer' uses for its tabs."
-  (define-setf-handler document-buffer url mode
-    (lambda (_)
-      (declare (ignore _))
-      (render-buffers mode)))
-  (define-setf-handler document-buffer title mode
-    (lambda (_)
-      (declare (ignore _))
-      (render-buffers mode)))
-  (define-setf-handler browser buffers mode
-    (lambda (_)
-      (declare (ignore _))
-      (render-buffers mode)))
-  (define-setf-handler window buffer mode
-    (lambda (window)
-      (when-let ((listing-buffer (buffer mode)))
-        (when (eq window (window listing-buffer))
-          (render-buffers mode)))))
-  (unless (panel-buffer-p (buffer mode))
-    (define-setf-handler nyxt/mode/history:history-mode nyxt/mode/history:viewport-revision mode
-      (lambda (_)
-        (declare (ignore _))
-        (render-buffers mode)))
-    (define-setf-handler web-buffer visible-snapshot mode
-      (lambda (_)
-        (declare (ignore _))
-        (when (eq (view mode) :grid)
-          (render-buffers mode)))))
+  (let ((listing (listing mode)))
+    (setf (user-interface:item-key listing) (lambda (buffer) (buffer-stamp mode buffer))
+          (user-interface:template listing) (lambda (buffer) (buffer-row mode buffer))))
+  (flet ((redraw (_)
+           (declare (ignore _))
+           (render-buffers mode)))
+    (define-setf-handler document-buffer url mode #'redraw)
+    (define-setf-handler document-buffer title mode #'redraw)
+    (define-setf-handler browser buffers mode #'redraw)
+    (follow-window-buffer mode #'render-buffers)
+    (unless (panel-buffer-p (buffer mode))
+      (define-setf-handler nyxt/mode/history:history-mode nyxt/mode/history:viewport-revision mode
+        (lambda (history)
+          (when (or (eq (view mode) :list)
+                    (not (web-buffer-p (buffer history)))
+                    (not (visible-snapshot (buffer history))))
+            (render-buffers mode))))
+      (define-setf-handler web-buffer visible-snapshot mode
+        (lambda (buffer)
+          (when (eq (view mode) :grid) (redraw buffer))))))
   (render-buffers mode))
 
 (defmethod disable ((mode buffer-listing-mode) &key)
   (bt:with-lock-held ((listing-lock mode))
-    (user-interface:disconnect (listing mode))
-    (when-let ((buffer (buffer mode)))
-      (let ((empty (make-hash-table :test 'equal)))
-        (discard-listing-actions buffer (listing-actions mode) empty)
-        (setf (listing-actions mode) empty)))))
+    (user-interface:disconnect (listing mode))))
 
 (define-internal-page-command-global list-buffers (&key view)
     (listing-buffer "*Buffers*" 'nyxt/mode/buffer-listing:buffer-listing-mode)
@@ -418,173 +399,92 @@ The handlers are the ones `status-buffer' uses for its tabs."
               :right "7px"
               :bottom "7px"))
           (spinneret:with-html
-      (:nstyle
-        '("ul.list > li > a"
-          :padding-right "62px")
-        `("ul.list:not(.with-buffer-history) > li:hover > a, ul.with-buffer-history > li:hover"
-          :background-color ,theme:background-color-)
-        '("ul.list > li:hover > a, ul.list > li.current > a"
-          :opacity "1")
-        '("ul.list > li:hover::after"
-          :background-color "transparent")
-        '("ul.list > li:has(+ li:hover)::after"
-          :background-color "transparent")
-        `("ul.list:not(.with-buffer-history) > li.current > a, ul.with-buffer-history > li.current"
-          :background-color ,(panel-bar-background theme:theme)
-          :backdrop-filter "saturate(180%) blur(20px)"
-          :-webkit-backdrop-filter "saturate(180%) blur(20px)")
-        '("ul.list > li.current > a span:first-of-type"
-          :font-weight "600")
-        '("ul.list > li.current::after"
-          :background-color "transparent")
-        '("ul.list > li:has(+ li.current)::after"
-          :background-color "transparent")
-        '("ul.list button.close"
-          :top "13px"
-          :right "17px"
-          :opacity "0"
-          :transition "opacity 120ms ease, background-color 120ms ease")
-        '("ul.list > li:hover > button.close, ul.list button.close:focus-visible"
-          :opacity "1")
-        `("p.empty"
-          :margin "0"
-          :font-size "17px"
-          :line-height "24px"
-          :color ,theme:primary-color))
-      (:h1 "Buffers")
-      (unless (panel-buffer-p listing-buffer)
-        (:nstyle
-          '("ul.with-buffer-history"
-            :margin-left "-7px")
-          '("ul.with-buffer-history > li"
-            :display "grid"
-            :grid-template-columns "min(267px, 45%) minmax(0, 1fr)"
-            :align-items "center"
-            :border-radius "7px")
-          '("ul.with-buffer-history > li > a:hover"
-            :background-color "transparent")
-          '(".buffer-history-strip"
-            :display "grid"
-            :grid-template-columns "repeat(3, minmax(0, 1fr))"
-            :direction "rtl"
-            :gap "7px"
-            :padding-left "7px"
-            :min-width "0")
-          `(".buffer-history-thumbnail"
-            :margin "0"
-            :box-sizing "border-box"
-            :height "44px"
-            :border "1px solid" ,theme:background-color-
-            :overflow "hidden"
-            :border-radius "4px")
-          `(".buffer-history-thumbnail.placeholder"
-            :border "1px dashed" ,(format nil "color-mix(in srgb, ~a 25%, transparent)"
-                                           theme:on-background-color))
-          '("button.buffer-history-thumbnail"
-            :cursor "pointer")
-          '(".buffer-history-thumbnail img"
-            :display "block"
-            :width "100%"
-            :height "100%"
-            :object-fit "cover")
-          `(".buffer-history-thumbnail:focus-visible"
-            :outline "2px solid"
-            :outline-color ,theme:action-color
-            :outline-offset "-2px")
-          `("#buffer-history-preview"
-            :position "fixed"
-            :z-index "2"
-            :width "480px"
-            :max-width "calc(100% - 34px)"
-            :box-sizing "border-box"
-            :padding "7px"
-            :border-radius "7px"
-            :background-color ,theme:background-color
-            :box-shadow "0 7px 24px #0005"
-            :pointer-events "none")
-          '("#buffer-history-preview img"
-            :display "block"
-            :width "100%"
-            :max-height "min(360px, 42vh)"
-            :object-fit "contain")
-          `("#buffer-history-preview span"
-            :display "block"
-            :padding "7px 4px 0"
-            :font-size "11px"
-            :line-height "14px"
-            :text-align "center"
-            :overflow-wrap "anywhere"
-            :color ,theme:primary-color))
-        (:div :id "buffer-history-preview" :hidden t
-          (:img :alt "")
-          (:span)))))
+            (:nstyle
+              '("ul.list > li > a"
+                :padding-right "62px")
+              `("ul.with-buffer-history > li:hover"
+                :background-color ,theme:background-color-)
+              `("ul.with-buffer-history > li.current"
+                :background-color ,(panel-bar-background theme:theme)
+                :backdrop-filter "saturate(180%) blur(20px)"
+                :-webkit-backdrop-filter "saturate(180%) blur(20px)")
+              '("ul.list button.close"
+                :top "13px"
+                :right "17px"
+                :opacity "0"
+                :transition "opacity 120ms ease, background-color 120ms ease")
+              '("ul.list > li:hover > button.close, ul.list button.close:focus-visible"
+                :opacity "1"))
+            (:h1 "Buffers")
+            (unless (panel-buffer-p listing-buffer)
+              (:nstyle
+                '("ul.with-buffer-history"
+                  :margin-left "-7px")
+                '("ul.with-buffer-history > li"
+                  :display "grid"
+                  :grid-template-columns "min(267px, 45%) minmax(0, 1fr)"
+                  :align-items "center"
+                  :border-radius "7px")
+                '(".buffer-history-strip"
+                  :display "grid"
+                  :grid-template-columns "repeat(3, minmax(0, 1fr))"
+                  :direction "rtl"
+                  :gap "7px"
+                  :padding-left "7px"
+                  :min-width "0")
+                `(".buffer-history-thumbnail"
+                  :margin "0"
+                  :box-sizing "border-box"
+                  :height "44px"
+                  :border "1px solid" ,theme:background-color-
+                  :overflow "hidden"
+                  :border-radius "4px")
+                `(".buffer-history-thumbnail.placeholder"
+                  :border "1px dashed" ,(format nil "color-mix(in srgb, ~a 25%, transparent)"
+                                                 theme:on-background-color))
+                '("button.buffer-history-thumbnail"
+                  :cursor "pointer")
+                '(".buffer-history-thumbnail img"
+                  :display "block"
+                  :width "100%"
+                  :height "100%"
+                  :object-fit "cover")
+                `(".buffer-history-thumbnail:focus-visible"
+                  :outline "2px solid"
+                  :outline-color ,theme:action-color
+                  :outline-offset "-2px")
+                `("#buffer-history-preview"
+                  :position "fixed"
+                  :z-index "2"
+                  :width "480px"
+                  :max-width "calc(100% - 34px)"
+                  :box-sizing "border-box"
+                  :padding "7px"
+                  :border-radius "7px"
+                  :background-color ,theme:background-color
+                  :box-shadow "0 7px 24px #0005"
+                  :pointer-events "none")
+                '("#buffer-history-preview img"
+                  :display "block"
+                  :width "100%"
+                  :max-height "min(360px, 42vh)"
+                  :object-fit "contain")
+                `("#buffer-history-preview span"
+                  :display "block"
+                  :padding "7px 4px 0"
+                  :font-size "11px"
+                  :line-height "14px"
+                  :text-align "center"
+                  :overflow-wrap "anywhere"
+                  :color ,theme:primary-color))
+              (:div :id "buffer-history-preview" :hidden t
+                (:img :alt "")
+                (:span)))))
       (user-interface:to-html listing))))
 
 (define-buffer-panel buffer-listing-panel (:title "Buffers")
   "Panel that lists the open buffers."
   (ffi-buffer-load panel (quri:uri (nyxt-url 'list-buffers))))
-
-(defun listing-buffers ()
-  "Return the open buffers in List Buffers order."
-  (reverse (buffer-list)))
-
-(defun buffer-grid-snapshot (buffer)
-  "Return BUFFER's saved viewport, or NIL."
-  (or (and (web-buffer-p buffer)
-           (visible-snapshot buffer))
-      (when-let ((visit (first (nyxt/mode/history:buffer-visits buffer 1 :with-viewport-p t))))
-        (nyxt/mode/history:viewport-snapshot visit))))
-
-(defun buffer-grid-selection (mode buffers)
-  "Keep the selected buffer, falling back to the most recently shown tab."
-  (unless (member (selected-buffer mode) buffers)
-    (setf (selected-buffer mode)
-          (or (loop with recent = nil
-                    for buffer in buffers
-                    unless (eq buffer (buffer mode))
-                      when (or (not recent)
-                               (time:timestamp> (nyxt::last-access buffer)
-                                                (nyxt::last-access recent)))
-                        do (setf recent buffer)
-                    finally (return recent))
-              (first buffers))))
-  (selected-buffer mode))
-
-(defun buffer-grid-cards-html (mode buffers)
-  "Return the snapshot cards for BUFFERS in MODE."
-  (let ((listing-buffer (buffer mode))
-        (selected (buffer-grid-selection mode buffers)))
-    (spinneret:with-html-string
-      (loop for buffer in buffers
-            for bytes = (buffer-grid-snapshot buffer)
-            for address = (render-url (url buffer))
-            for heading = (if (str:emptyp (title buffer))
-                              address
-                              (title buffer))
-            for detail = (unless (string= heading address)
-                           address)
-            do (let ((card-buffer buffer))
-                 (spinneret:with-html
-                   (:div :class (if (eq card-buffer selected)
-                                    "nyxt-buffer-card selected"
-                                    "nyxt-buffer-card")
-                         :id (format nil "nyxt-buffer-card-~d" (id card-buffer))
-                     (:button :class "open"
-                              :id (format nil "nyxt-buffer-open-~d" (id card-buffer))
-                              :type "button"
-                              :aria-label heading
-                              :onclick (buffer-action listing-buffer card-buffer :open)
-                       (if bytes
-                           (:img :alt "" :src (nyxt/mode/history:viewport-snapshot-url bytes))
-                           (:span :class "placeholder" heading))
-                       (:span :class "title" heading)
-                       (:span :class "address" (or detail "")))
-                     (:button :class "close"
-                              :id (format nil "nyxt-buffer-close-~d" (id card-buffer))
-                              :type "button"
-                              :aria-label "Close"
-                              :onclick (buffer-action listing-buffer card-buffer :close)
-                              "×"))))))))
 
 (defun buffer-grid-columns (grid-buffer)
   "Return how many snapshot cards fit on the first row of GRID-BUFFER."

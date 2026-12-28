@@ -347,6 +347,10 @@ A list is copied. A vector is returned as itself."
         (funcall key item)
         item)))
 
+(defun disconnect-node (node)
+  (when (typep node 'ui-element)
+    (disconnect node)))
+
 (defun rendered-items (element)
   "Return ELEMENT's body in `items' order.
 An item already drawn is reused when its stamp is `equal' to the stamp
@@ -362,13 +366,14 @@ or one whose stamp changed, is built."
                          (record (gethash item nodes))
                          (node (car record)))
                     (unless (and record (equal stamp (cdr record)))
+                      (disconnect-node node)
                       (setf node (make-node element item)
                             (gethash item nodes) (cons node stamp)))
                     (when node
                       (push node body)))))
     (maphash (lambda (item record)
-               (declare (ignore record))
                (unless (gethash item seen)
+                 (disconnect-node (car record))
                  (remhash item nodes)))
              nodes)
     (nreverse body)))
@@ -428,26 +433,26 @@ A changed `item-key' builds that item again. The other nodes stay.
   (connect-items element)
   (queue-update element))
 
+(export-always 'clear-dynamic-nodes)
+(defun clear-dynamic-nodes (element)
+  "Disconnect and drop all cached item nodes of ELEMENT."
+  (maphash (lambda (item record)
+             (declare (ignore item))
+             (disconnect-node (car record)))
+           (nodes element))
+  (clrhash (nodes element)))
+
 (defmethod (setf template) :after (template (element dynamic-element))
   (declare (ignorable template))
-  (clrhash (nodes element))
+  (clear-dynamic-nodes element)
   (connect-items element)
   (queue-update element))
 
 (defmethod (setf item-key) :after (item-key (element dynamic-element))
   (declare (ignorable item-key))
-  (clrhash (nodes element))
+  (clear-dynamic-nodes element)
   (connect-items element)
   (queue-update element))
-
-(defun clear-dynamic-nodes (element)
-  "Disconnect and drop all cached item nodes of ELEMENT."
-  (maphash (lambda (item record)
-             (declare (ignore item))
-             (when (typep (car record) 'ui-element)
-               (disconnect (car record))))
-           (nodes element))
-  (clrhash (nodes element)))
 
 (defmethod connect :before ((element dynamic-element) buffer)
   (declare (ignore buffer))

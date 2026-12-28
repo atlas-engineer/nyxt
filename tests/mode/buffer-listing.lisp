@@ -114,6 +114,12 @@
             (assert-eql count (hash-table-count (nyxt::lisp-url-callbacks buffer)))
             (let ((extra (make-instance 'web-buffer :title "Extra")))
               (assert-eql (+ count 2) (hash-table-count (nyxt::lisp-url-callbacks buffer)))
+              (let ((before (user-interface::rendered-items listing)))
+                (setf (title extra) "Renamed")
+                (let ((after (user-interface::rendered-items listing)))
+                  (assert-eq (first before) (first after))
+                  (assert-false (eq (second before) (second after)))
+                  (assert-eql (+ count 2) (hash-table-count (nyxt::lisp-url-callbacks buffer)))))
               (nyxt::buffer-delete (id extra))
               (assert-eql count (hash-table-count (nyxt::lisp-url-callbacks buffer))))))))))
 
@@ -128,7 +134,8 @@
       (setf (nyxt/mode/buffer-listing::view mode) :grid)
       (nyxt/mode/buffer-listing::render-buffers mode)
       (flet ((cards ()
-               (user-interface:raw (nyxt/mode/buffer-listing::listing mode))))
+               (spinneret:with-html-string
+                 (user-interface:to-html (nyxt/mode/buffer-listing::listing mode)))))
         (assert-true (search "Alpha" (cards)))
         (assert-true (search "https://example.com/a" (cards)))
         (assert-true (search "close" (cards)))
