@@ -267,25 +267,28 @@ Return the bytes, or NIL if EXPECTED-LOAD is no longer current or capture fails.
 (export-always 'update-document-snapshot)
 (-> update-document-snapshot (web-buffer &key (:max-width integer)
                                          (:max-height integer)
-                                         (:quality integer))
+                                         (:quality integer)
+                                         (:wanted-p function))
     t)
-(defun update-document-snapshot (buffer &key (max-width 480) (max-height 4096) (quality 80))
+(defun update-document-snapshot (buffer &key (max-width 480) (max-height 4096) (quality 80)
+                                        (wanted-p (constantly t)))
   "Store a lossy WebP of BUFFER's whole document in `document-snapshot'.
-The image is scaled to fit MAX-WIDTH and MAX-HEIGHT. The document is painted
-offscreen, so the live view stays as it is. Return the bytes, or NIL."
-  (when (and (web-buffer-p buffer) (not (dead-buffer-p buffer)))
-    (let ((bytes (ffi-buffer-capture-snapshot buffer
-                                               :beyond-viewport-p t
-                                               :max-width max-width
-                                               :max-height max-height
-                                               :quality quality)))
-      (when (and (vectorp bytes) (plusp (length bytes)))
-        (setf (document-snapshot buffer) bytes)))))
-
-(defmethod on-signal-load-started :after ((buffer web-buffer) url)
-  "Drop the previous whole-document picture so the next capture is this page."
-  (declare (ignore url))
-  (setf (document-snapshot buffer) nil))
+The document is painted offscreen and scaled to fit MAX-WIDTH and MAX-HEIGHT.
+Return the bytes, or NIL if the load changes, capture fails, or the zero-argument
+predicate WANTED-P returns false before or after capture."
+  (let ((load (snapshot-load buffer)))
+    (when (and (eq :finished (status buffer)) (not (dead-buffer-p buffer)) (funcall wanted-p))
+      (let ((bytes (ffi-buffer-capture-snapshot buffer
+                                                :beyond-viewport-p t
+                                                :max-width max-width
+                                                :max-height max-height
+                                                :quality quality)))
+        (when (and (vectorp bytes) (plusp (length bytes)))
+          (sera:synchronized (buffer)
+            (when (and (eq load (snapshot-load buffer)) (eq :finished (status buffer))
+                       (not (dead-buffer-p buffer))
+                       (funcall wanted-p))
+              (setf (document-snapshot buffer) bytes))))))))
 
 (export-always '*load-viewport-receiver*)
 (defvar *load-viewport-receiver* nil
@@ -293,7 +296,12 @@ offscreen, so the live view stays as it is. Return the bytes, or NIL."
 
 (defmethod (setf status) :before (status (buffer web-buffer))
   (declare (ignore status))
-  (setf (snapshot-load buffer) (list nil)))
+  (sera:synchronized (buffer)
+    (setf (snapshot-load buffer) (list nil))))
+
+(defmethod (setf status) :after (status (buffer web-buffer))
+  (unless (eq status :finished)
+    (setf (document-snapshot buffer) nil)))
 
 (-> dispatch-buffer-load-finished (web-buffer (maybe quri:uri) (maybe string) t) t)
 (defun dispatch-buffer-load-finished (buffer url title load)
@@ -310,6 +318,22 @@ The renderer takes LOAD from `snapshot-load' before queuing the load-finished wo
           (when (and (eq :finished (status buffer)) (url-equal url (url buffer)))
             (when-let ((bytes (update-visible-snapshot buffer :expected-load load)))
               (funcall* receive bytes))))))))
+
+(define-ffi-generic ffi-buffer-clear-document-bands (buffer)
+  (:method ((buffer t))
+    nil)
+  (:documentation "Stop sending document-preview bands from BUFFER."))
+
+(define-ffi-generic ffi-buffer-add-document-band (buffer panel generation)
+  (:method ((buffer t) panel generation)
+    (declare (ignore panel generation))
+    nil)
+  (:documentation "Send later preview bands from BUFFER to PANEL, tagged with GENERATION."))
+
+(define-ffi-generic ffi-buffer-cancel-document-snapshot (buffer)
+  (:method ((buffer t))
+    nil)
+  (:documentation "Stop the document capture of BUFFER."))
 
 (define-ffi-generic ffi-buffer-post-bytes (buffer name octets &key start end)
   (:method ((buffer t) name octets &key start end)

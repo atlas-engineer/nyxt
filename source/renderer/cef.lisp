@@ -962,6 +962,19 @@ The CEF UI thread reports the exit. Page work runs afterwards, off that thread."
                             :max-height max-height
                             :quality quality)))
 
+(defmethod ffi-buffer-clear-document-bands ((buffer cef-buffer))
+  (with-web-contents (contents buffer)
+    (cef:clear-document-bands contents)))
+
+(defmethod ffi-buffer-add-document-band ((buffer cef-buffer) panel generation)
+  (with-web-contents (contents buffer)
+    (when-let ((panel-contents (cef:web-contents panel)))
+      (cef:add-document-band contents panel-contents generation))))
+
+(defmethod ffi-buffer-cancel-document-snapshot ((buffer cef-buffer))
+  (with-web-contents (contents buffer)
+    (cef:cancel-document-preview contents)))
+
 (defmethod ffi-buffer-post-bytes ((buffer cef-buffer) name octets &key (start 0) end)
   (with-web-contents (contents buffer)
     (cef:post-bytes contents name octets :start start :end end)))

@@ -7,15 +7,28 @@
 
 (define-buffer-panel minimap-panel (:title "Minimap" :width 200)
   "Panel that shows a minimap of the page.
-The picture is the page's `document-snapshot'. Scrolling moves the mark. It
-does not take a new snapshot while scrolling. Once the page is still, a new
-picture is painted when an image has loaded or the document has changed size.
-The document is painted offscreen, so the live view is not resized."
+The canvas is the picture. `document-snapshot' is only the cached capture.
+Paint each captured strip as it arrives. Scrolling moves the mark.
+Once the page is still, refresh the picture when images load or the page grows."
   ((mapped-page
     nil
     :type (maybe buffer)
     :export nil
     :documentation "Page this panel is drawing.")
+   (shown-url
+    nil
+    :type (maybe quri:uri)
+    :export nil
+    :documentation "URL of the picture now on screen.")
+   (generation
+    0
+    :export nil
+    :documentation "Identifies the current mapping, including reloads of the same page.")
+   (ready-p
+    nil
+    :type boolean
+    :export nil
+    :documentation "Whether the panel script can receive a picture.")
    (updating-p
     nil
     :type boolean
@@ -31,6 +44,11 @@ The document is painted offscreen, so the live view is not resized."
     :type boolean
     :export nil
     :documentation "Whether the next update should scroll the page to the panel's target.")
+   (image-requested-p
+    nil
+    :type boolean
+    :export nil
+    :documentation "Whether the next update should also send the document picture.")
    (painting-p
     nil
     :type boolean
@@ -65,7 +83,7 @@ The document is painted offscreen, so the live view is not resized."
     (ffi-buffer-load panel (quri:uri (nyxt-url 'minimap))))
   (minimap-ensure-switch panel)
   (let ((page (and (window panel) (buffer (window panel)))))
-    (when (minimap-mappable-p page)
+    (unless (eq page (mapped-page panel))
       (minimap-detach-page panel)
       (minimap-attach panel page)))
   (when (minimap-showing-p panel)
@@ -104,30 +122,72 @@ view width. The fractions are top, height, left, and width."
              :title title
              :callback callback)))
 
-(-> minimap-kick (minimap-panel &key (:scroll boolean)) t)
-(defun minimap-kick (panel &key scroll)
+(-> minimap-reset-work (minimap-panel &optional (maybe buffer)) integer)
+(defun minimap-reset-work (panel &optional (page (mapped-page panel)))
+  "Drop PANEL's in-flight work on PAGE and return the new generation."
+  (sera:synchronized (panel)
+    (when (and (painting-p panel) page)
+      (ffi-buffer-cancel-document-snapshot page))
+    (setf (painting-p panel) nil
+          (repaint-requested-p panel) nil
+          (last-paint-time panel) 0
+          (updating-p panel) nil
+          (pending-p panel) nil
+          (image-requested-p panel) nil
+          (scroll-requested-p panel) nil)
+    (incf (generation panel))))
+
+(-> minimap-invalidate (minimap-panel) t)
+(defun minimap-invalidate (panel)
+  "Drop PANEL's in-flight work and keep the picture on screen."
+  (let ((generation (minimap-reset-work panel)))
+    (when (and (ready-p panel) (not (closed-p panel)))
+      (ps-eval :buffer panel :async t
+        (when (ps:@ window nyxt-minimap)
+          (ps:chain window nyxt-minimap (adopt (ps:lisp generation)))))))
+  nil)
+
+(-> minimap-clear (minimap-panel &optional (maybe buffer)) t)
+(defun minimap-clear (panel &optional (page (mapped-page panel)))
+  "Discard the previous PAGE without waiting for its workers or image decoder."
+  (let ((generation (minimap-reset-work panel page)))
+    (when (and (ready-p panel) (not (closed-p panel)))
+      (ps-eval :buffer panel :async t
+        (when (ps:@ window nyxt-minimap)
+          (ps:chain window nyxt-minimap (clear (ps:lisp generation)))))))
+  nil)
+
+(-> minimap-kick (minimap-panel &key (:scroll boolean) (:image boolean)) t)
+(defun minimap-kick (panel &key scroll image)
   "Ask PANEL to read the page scroll position.
 When SCROLL is set, move the page to the position the panel stored first.
+When IMAGE is set, send the page picture or request a new one.
 Updates that arrive while one is in flight collapse into a single follow-up."
-  (let (begin)
+  (let (generation)
     (sera:synchronized (panel)
+      (unless (and (ready-p panel) (not (closed-p panel)))
+        (return-from minimap-kick nil))
       (when scroll
         (setf (scroll-requested-p panel) t))
+      (when image
+        (setf (image-requested-p panel) t))
       (setf (pending-p panel) t)
       (unless (updating-p panel)
         (setf (updating-p panel) t
-              begin t)))
-    (when begin
+              generation (generation panel))))
+    (when generation
       (run-thread "minimap"
-        (minimap-refresh-loop panel))))
+        (minimap-refresh-loop panel generation))))
   nil)
 
-(-> minimap-refresh-loop (minimap-panel) t)
-(defun minimap-refresh-loop (panel)
+(-> minimap-refresh-loop (minimap-panel integer) t)
+(defun minimap-refresh-loop (panel generation)
   "Apply collapsed scroll updates until none remain."
   (loop
-    (let (scroll-p)
+    (let (scroll-p image-p)
       (sera:synchronized (panel)
+        (unless (= generation (generation panel))
+          (return))
         (unless (and (pending-p panel)
                      (not (closed-p panel))
                      (not (dead-buffer-p panel)))
@@ -135,8 +195,10 @@ Updates that arrive while one is in flight collapse into a single follow-up."
           (return))
         (setf (pending-p panel) nil
               scroll-p (scroll-requested-p panel)
-              (scroll-requested-p panel) nil))
-      (handler-case (minimap-pull panel scroll-p)
+              (scroll-requested-p panel) nil
+              image-p (image-requested-p panel)
+              (image-requested-p panel) nil))
+      (handler-case (minimap-pull panel generation scroll-p image-p)
         (error (condition)
           (log:debug "Minimap refresh failed: ~a" condition)))))
   nil)
@@ -196,8 +258,8 @@ Updates that arrive while one is in flight collapse into a single follow-up."
                (every #'numberp value))
       value)))
 
-(-> minimap-show-viewport (minimap-panel list) t)
-(defun minimap-show-viewport (panel metrics)
+(-> minimap-show-viewport (minimap-panel integer list) t)
+(defun minimap-show-viewport (panel generation metrics)
   "Move PANEL's mark to METRICS."
   (destructuring-bind (top height left width scroll-height view-height scroll-width view-width)
       (minimap-viewport metrics)
@@ -206,7 +268,8 @@ Updates that arrive while one is in flight collapse into a single follow-up."
      (ps:ps
        (when (ps:@ window nyxt-minimap)
          (ps:chain (ps:@ window nyxt-minimap)
-                   (show-viewport (ps:lisp top)
+                   (show-viewport (ps:lisp generation)
+                                  (ps:lisp top)
                                   (ps:lisp height)
                                   (ps:lisp left)
                                   (ps:lisp width)
@@ -216,33 +279,36 @@ Updates that arrive while one is in flight collapse into a single follow-up."
                                   (ps:lisp view-width)))))))
   nil)
 
-(-> minimap-send-image (minimap-panel vector) t)
-(defun minimap-send-image (panel bytes)
-  "Show BYTES, a lossy WebP, as PANEL's picture of the page."
-  (handler-case
-      (let ((url (uiop:strcat "data:image/webp;base64,"
-                              (cl-base64:usb8-array-to-base64-string bytes))))
-        (ffi-buffer-evaluate-javascript-async
-         panel
-         (ps:ps
-           (when (ps:@ window nyxt-minimap)
-             (ps:chain (ps:@ window nyxt-minimap)
-                       (show-image (ps:lisp url)))))))
-    (error (condition)
-      (log:debug "Minimap image failed: ~a" condition)))
-  nil)
-
-(-> minimap-show-image (minimap-panel) t)
-(defun minimap-show-image (panel)
-  "Show the mapped page's document snapshot, or ask for one when it has none.
-The paint is offscreen. It does not resize the live view."
-  (let ((page (mapped-page panel)))
-    (when (minimap-mappable-p page)
-      (let ((bytes (document-snapshot page)))
-        (if (and (vectorp bytes) (plusp (length bytes)))
-            (minimap-send-image panel bytes)
-            (minimap-request-repaint panel)))))
-  nil)
+(define-parenscript minimap-sketch (page)
+  "Return text and image rectangles already laid out on PAGE, as JSON.
+Keep the first pass short and leave skipped content-visibility sections locked."
+  ((lambda ()
+     (when (ps:@ document body)
+       (let ((walker (ps:chain document (create-tree-walker (ps:@ document body) 5)))
+             (range (ps:chain document (create-range)))
+             (rects (array))
+             (limit 1024)
+             (deadline (+ (ps:chain performance (now)) 6))
+             (x (ps:@ window scroll-x))
+             (y (ps:@ window scroll-y)))
+         (defun measure (node)
+           (let* ((text (= (ps:@ node node-type) 3))
+                  (element (if text (ps:@ node parent-element) node)))
+             (when (and (or text (eql (ps:@ node local-name) "img"))
+                        (ps:chain element (check-visibility (ps:create content-visibility-auto t))))
+               (ps:chain range (select-node node))
+               (loop for rect across (ps:chain range (get-client-rects))
+                     while (< (ps:@ rects length) limit)
+                     when (and (> (ps:@ rect width) 1) (> (ps:@ rect height) 1))
+                       do (ps:chain rects (push (list (+ x (ps:@ rect left))
+                                                     (+ y (ps:@ rect top))
+                                                     (ps:@ rect width)
+                                                     (* (if text 0.6 1) (ps:@ rect height)))))))))
+         (loop for node = (ps:chain walker (next-node))
+               while (and node (< (ps:@ rects length) limit)
+                          (< (ps:chain performance (now)) deadline))
+               do (measure node))
+         (ps:chain -j-s-o-n (stringify rects)))))))
 
 (-> minimap-repaint-delay (minimap-panel) real)
 (defun minimap-repaint-delay (panel)
@@ -280,65 +346,96 @@ waits until a second has passed since the previous one."
 A paint that is already running, and further requests in the following
 second, collapse into one follow-up. The first paint waits a quarter-second
 so the page can settle. A paint waits until the page is still."
-  (let (begin)
+  (let ((page (mapped-page panel))
+        (generation nil))
     (sera:synchronized (panel)
-      (unless (or (closed-p panel) (dead-buffer-p panel))
+      (when (and (ready-p panel) (not (closed-p panel)) (not (dead-buffer-p panel))
+                 (eq page (mapped-page panel)) (minimap-mappable-p page)
+                 (eq :finished (nyxt::status page)))
         (setf (repaint-requested-p panel) t)
         (unless (painting-p panel)
           (setf (painting-p panel) t
-                begin t))))
-    (when begin
+                generation (generation panel)))))
+    (when generation
       (run-thread "minimap-repaint"
-        (minimap-repaint-loop panel))))
+        (minimap-repaint-loop panel generation))))
   nil)
 
-(-> minimap-repaint-loop (minimap-panel) t)
-(defun minimap-repaint-loop (panel)
+(-> minimap-repaint-loop (minimap-panel integer) t)
+(defun minimap-repaint-loop (panel generation)
   "Paint collapsed document requests until none remain."
-  (loop
-    (let (wait page)
-      (sera:synchronized (panel)
-        (unless (and (repaint-requested-p panel)
-                     (not (closed-p panel))
-                     (not (dead-buffer-p panel))
-                     (minimap-mappable-p (mapped-page panel)))
-          (setf (painting-p panel) nil)
-          (return))
-        (setf wait (minimap-repaint-delay panel)
-              page (mapped-page panel)
-              (repaint-requested-p panel) nil))
-      (when (plusp wait)
-        (sleep wait))
-      (cond
-        ((not (and (eq page (mapped-page panel))
-                   (minimap-mappable-p page)
-                   (not (closed-p panel))
-                   (not (dead-buffer-p panel))))
-         nil)
-        ((minimap-page-scrolling-p page)
-         (sera:synchronized (panel)
-           (setf (repaint-requested-p panel) t))
-         (sleep 0.5))
-        (t
-         (unwind-protect
-              (handler-case (update-document-snapshot page)
-                (error (condition)
-                  (log:debug "Minimap repaint failed: ~a" condition)))
-           (sera:synchronized (panel)
-             (setf (last-paint-time panel) (get-internal-real-time))))))))
+  (let* ((page (mapped-page panel))
+         (load (and page (nyxt::snapshot-load page))))
+    (flet ((current-p ()
+             (and (= generation (generation panel))
+                  (not (closed-p panel)) (not (dead-buffer-p panel))
+                  (minimap-mappable-p page) (eq page (mapped-page panel))
+                  (eq load (nyxt::snapshot-load page)) (eq :finished (nyxt::status page)))))
+      (when (and (current-p) (not (document-snapshot page))
+                 (not (minimap-page-scrolling-p page)))
+        (handler-case
+            (let ((rectangles (minimap-sketch page)))
+              (when (and (stringp rectangles) (current-p))
+                (ps-eval :buffer panel :async t
+                  (when (ps:@ window nyxt-minimap)
+                    (ps:chain window nyxt-minimap
+                              (sketch (ps:lisp generation) (ps:lisp rectangles)))))))
+          (error (condition)
+            (log:debug "Minimap sketch failed: ~a" condition))))
+      (loop
+        (sera:synchronized (panel)
+          (unless (= generation (generation panel))
+            (return))
+          (unless (and (repaint-requested-p panel) (current-p))
+            (setf (painting-p panel) nil)
+            (return)))
+        (sleep (minimap-repaint-delay panel))
+        (loop while (and (current-p) (minimap-page-scrolling-p page))
+              do (sleep 0.5))
+        (when (current-p)
+          (sera:synchronized (panel)
+            (unless (= generation (generation panel))
+              (return))
+            (setf (repaint-requested-p panel) nil)
+            (ffi-buffer-clear-document-bands page)
+            (dolist (open (minimaps-for-page page))
+              (ffi-buffer-add-document-band page open (generation open))))
+          (unwind-protect
+               (handler-case
+                   (update-document-snapshot page :wanted-p #'current-p)
+                 (error (condition)
+                   (log:debug "Minimap repaint failed: ~a" condition)))
+            (sera:synchronized (panel)
+              (when (or (= generation (generation panel))
+                        (notany #'painting-p (minimaps-for-page page)))
+                (ffi-buffer-clear-document-bands page))))
+          (sera:synchronized (panel)
+            (when (= generation (generation panel))
+              (setf (last-paint-time panel) (get-internal-real-time))))))))
   nil)
 
-(-> minimap-pull (minimap-panel boolean) t)
-(defun minimap-pull (panel scroll-p)
-  "Read the mapped page and move PANEL's mark. Scroll the page when SCROLL-P is set."
+(-> minimap-pull (minimap-panel integer boolean boolean) t)
+(defun minimap-pull (panel generation scroll-p image-p)
+  "Move PANEL's mark and, when requested, show the corresponding page picture."
   (let ((page (mapped-page panel)))
-    (when (minimap-mappable-p page)
+    (when (and (minimap-mappable-p page) (eq :finished (nyxt::status page)))
       (let* ((target (and scroll-p (minimap-read-target panel)))
-             (metrics (if target
-                          (minimap-read-metrics page (first target) (second target) t)
-                          (minimap-read-metrics page 0 0 nil))))
+             (metrics (when (= generation (generation panel))
+                        (if target
+                            (minimap-read-metrics page (first target) (second target) t)
+                            (minimap-read-metrics page 0 0 nil)))))
         (when metrics
-          (minimap-show-viewport panel metrics)))))
+          (minimap-show-viewport panel generation metrics)))
+      (when (and image-p (= generation (generation panel)))
+        (let ((bytes (document-snapshot page)))
+          (if (plusp (length bytes))
+              (let ((url (uiop:strcat "data:image/webp;base64,"
+                                      (cl-base64:usb8-array-to-base64-string bytes))))
+                (ps-eval :buffer panel :async t
+                  (when (ps:@ window nyxt-minimap)
+                    (ps:chain window nyxt-minimap
+                              (show-image (ps:lisp generation) (ps:lisp url))))))
+              (minimap-request-repaint panel))))))
   nil)
 
 (-> minimap-page-script (string string) string)
@@ -501,32 +598,36 @@ REPAINT-URL for a new picture."
                                       (ps:create :get (lambda () scrolling))))
            (poke t)))))))
 
+(-> minimaps-for-page (buffer) list)
+(defun minimaps-for-page (page)
+  (loop for window in (window-list)
+        append (loop for panel in (panel-buffers window)
+                     when (and (minimap-panel-p panel)
+                               (eq (mapped-page panel) page)
+                               (not (closed-p panel))
+                               (not (dead-buffer-p panel)))
+                       collect panel)))
+
 (export-always 'note-page-scroll)
 (-> note-page-scroll (buffer) t)
 (defun note-page-scroll (page)
   "Move the mark of every open minimap that follows PAGE."
   (when (minimap-mappable-p page)
-    (dolist (window (window-list))
-      (dolist (panel (panel-buffers window))
-        (when (and (minimap-panel-p panel)
-                   (eq (mapped-page panel) page)
-                   (not (closed-p panel))
-                   (not (dead-buffer-p panel)))
-          (minimap-kick panel)))))
+    (dolist (panel (minimaps-for-page page))
+      (minimap-kick panel)))
   nil)
 
 (export-always 'note-page-settled)
 (-> note-page-settled (buffer) t)
 (defun note-page-settled (page)
-  "Paint again for every open minimap that follows PAGE."
+  "Refresh open minimaps, or discard a stale cached picture of a hidden PAGE."
   (when (minimap-mappable-p page)
-    (dolist (window (window-list))
-      (dolist (panel (panel-buffers window))
-        (when (and (minimap-panel-p panel)
-                   (eq (mapped-page panel) page)
-                   (not (closed-p panel))
-                   (not (dead-buffer-p panel)))
-          (minimap-request-repaint panel)))))
+    (let ((panels (minimaps-for-page page)))
+      (cond ((not (document-snapshot page))
+             (dolist (panel panels)
+               (minimap-kick panel :image t)))
+            (panels (mapc #'minimap-request-repaint panels))
+            (t (setf (document-snapshot page) nil)))))
   nil)
 
 (-> minimap-install-scroll (minimap-panel buffer) t)
@@ -561,31 +662,33 @@ PAGE may be NIL when the panel is not following a page. CEF's listener stays."
 (defun minimap-detach-page (panel)
   "Stop following PANEL's mapped page."
   (let ((page (mapped-page panel)))
+    (setf (mapped-page panel) nil
+          (shown-url panel) nil)
+    (minimap-clear panel page)
     (when (and page (load-handler panel))
       (hooks:remove-hook (buffer-loaded-hook page) (load-handler panel)))
-    (setf (load-handler panel) nil
-          (mapped-page panel) nil)
+    (setf (load-handler panel) nil)
     (minimap-stop-scroll page))
   nil)
 
-(-> minimap-attach (minimap-panel buffer) t)
+(-> minimap-attach (minimap-panel (maybe buffer)) t)
 (defun minimap-attach (panel page)
   "Follow PAGE from PANEL."
   (when (minimap-mappable-p page)
     (setf (mapped-page panel) page
+          (shown-url panel) (url page)
           (load-handler panel)
           (make-instance 'hooks:handler
                          :name (gensym "MINIMAP-LOAD")
                          :fn (lambda (buffer)
-                               (declare (ignore buffer))
-                               (unless (or (closed-p panel) (dead-buffer-p panel))
+                               (when (and (eq buffer (mapped-page panel))
+                                          (not (closed-p panel)) (not (dead-buffer-p panel)))
+                                 (setf (shown-url panel) (url buffer))
                                  (minimap-install-scroll panel page)
-                                 (minimap-show-image panel)
-                                 (minimap-kick panel)))))
+                                 (minimap-kick panel :image t)))))
     (hooks:add-hook (buffer-loaded-hook page) (load-handler panel))
     (minimap-install-scroll panel page)
-    (minimap-show-image panel)
-    (minimap-kick panel))
+    (minimap-kick panel :image t))
   nil)
 
 (-> minimap-remove-switch (minimap-panel) t)
@@ -607,7 +710,6 @@ PAGE may be NIL when the panel is not following a page. CEF's listener stays."
                          :fn (lambda (window buffer)
                                (declare (ignore window))
                                (when (and (not (closed-p panel))
-                                          (minimap-mappable-p buffer)
                                           (not (eq buffer (mapped-page panel))))
                                  (minimap-detach-page panel)
                                  (minimap-attach panel buffer)))))
@@ -616,16 +718,21 @@ PAGE may be NIL when the panel is not following a page. CEF's listener stays."
   nil)
 
 (defmethod (setf document-snapshot) :after (value (buffer web-buffer))
-  "A new document picture replaces the one in an open minimap of BUFFER."
-  (when (and *browser* (vectorp value) (plusp (length value)))
-    (dolist (window (window-list))
-      (dolist (panel (panel-buffers window))
-        (when (and (minimap-panel-p panel)
-                   (eq (mapped-page panel) buffer)
-                   (not (closed-p panel))
-                   (not (dead-buffer-p panel)))
-          (minimap-send-image panel value)
-          (minimap-kick panel))))))
+  "Drop stale capture work when the cache is emptied. The canvas stays until the page changes."
+  (dolist (panel (minimaps-for-page buffer))
+    (unless (plusp (length value))
+      (minimap-invalidate panel))
+    (when (and (plusp (length value))
+               (eq :finished (nyxt::status buffer)))
+      (minimap-kick panel :image t))))
+
+(defmethod on-signal-load-started :after ((buffer web-buffer) url)
+  "Clear the minimap when BUFFER starts loading a different URL."
+  (dolist (panel (minimaps-for-page buffer))
+    (when (and url (shown-url panel) (not (url-equal url (shown-url panel))))
+      (minimap-clear panel))
+    (when url
+      (setf (shown-url panel) url))))
 
 (defmethod ffi-buffer-delete :before ((panel minimap-panel))
   "Stop following the page before the panel view is destroyed."
@@ -633,20 +740,22 @@ PAGE may be NIL when the panel is not following a page. CEF's listener stays."
   (minimap-detach-page panel)
   (minimap-remove-switch panel))
 
-(-> minimap-panel-script (string string string) string)
-(defun minimap-panel-script (scroll-url ready-url accent)
-  "Return the panel script. SCROLL-URL moves the page. READY-URL asks for the picture."
+(-> minimap-panel-script (string string) string)
+(defun minimap-panel-script (scroll-url accent)
+  "Return the panel script. SCROLL-URL moves the page."
   (ps:ps
     ((lambda ()
        (let ((scroll (ps:lisp scroll-url))
-             (ready (ps:lisp ready-url))
              (accent (ps:lisp accent))
              (frame nil)
              (image nil)
+             (picture nil)
+             (banded ps:false)
+             (generation -1)
              (box nil)
              (drag ps:false)
              (grab 0.5)
-             (scroll-h 1)
+             (scroll-h 0)
              (client-h 1)
              (scroll-w 1)
              (scroll-x 0)
@@ -656,8 +765,26 @@ PAGE may be NIL when the panel is not following a page. CEF's listener stays."
              (width-f 1)
              (sending ps:false)
              (want ps:false))
+         (defun adopt (next)
+           (when (> next generation)
+             (setf generation next
+                   picture nil
+                   banded ps:false
+                   drag ps:false
+                   want ps:false
+                   (ps:@ window nyxt-minimap target) nil))
+           (= next generation))
+         (defun clear (next)
+           (when (adopt next)
+             (setf scroll-h 0
+                   top-f 0
+                   (ps:@ image width) 0
+                   (ps:@ image height) 0
+                   (ps:@ image style display) "none"
+                   (ps:@ box style display) "none"
+                   (ps:@ frame parent-element scroll-top) 0)))
          (defun place ()
-           (unless (and frame image (ps:@ image client-height) box)
+           (unless (and scroll-h (ps:@ image client-height))
              (return-from place))
            (let* ((ih (ps:@ image client-height))
                   (iw (ps:@ image client-width))
@@ -672,10 +799,7 @@ PAGE may be NIL when the panel is not following a page. CEF's listener stays."
              (setf (ps:@ box style transform) (+ "translate(" l-pos "px," t-pos "px)")
                    (ps:@ box style width) (+ w "px")
                    (ps:@ box style height) (+ h "px")
-                   (ps:@ box style display)
-                   (if (ps:chain image (get-attribute "src"))
-                       "block"
-                       "none"))
+                   (ps:@ box style display) "block")
              (when drag
                (return-from place))
              (let ((host (ps:chain document (get-element-by-id "minimap"))))
@@ -693,21 +817,91 @@ PAGE may be NIL when the panel is not following a page. CEF's listener stays."
                        ((> (+ t-pos h pad) (+ scroll-top view))
                         (setf (ps:@ host scroll-top)
                               (- (+ t-pos h pad) view))))))))
-         (defun fit ()
-           (let ((host (ps:chain document (get-element-by-id "minimap"))))
-             (unless (and host image
-                          (ps:@ image natural-width)
-                          (ps:@ image natural-height))
-               (return-from fit))
-             (let ((width (ps:@ host client-width)))
-               (unless (> width 0)
-                 (return-from fit))
-               (setf (ps:@ image style width) (+ width "px")
-                     (ps:@ image style height)
-                     (+ (/ (* (ps:@ image natural-height) width)
-                           (ps:@ image natural-width))
-                        "px"))
-               (place))))
+         (defun surface (width height)
+           (unless (and (= width (ps:@ image width)) (= height (ps:@ image height)))
+             (let ((previous nil)
+                   (old-width (ps:@ image width))
+                   (old-height (ps:@ image height)))
+               (when (and (> old-width 0) (> old-height 0)
+                          (eql (ps:@ image style display) "block"))
+                 (setf previous (ps:chain document (create-element "canvas")))
+                 (setf (ps:@ previous width) old-width
+                       (ps:@ previous height) old-height)
+                 (ps:chain (ps:chain previous (get-context "2d"))
+                           (draw-image image 0 0)))
+               (setf (ps:@ image width) width
+                     (ps:@ image height) height)
+               (when previous
+                 (ps:chain (ps:chain image (get-context "2d"))
+                           (draw-image previous 0 0 width height)))))
+           (setf (ps:@ image style display) "block")
+           (place)
+           (ps:chain image (get-context "2d")))
+         (defun sketch (next data)
+           (when (and (adopt next) scroll-h (not picture) (not banded)
+                      (or (= (ps:@ image width) 0)
+                          (eql (ps:@ image style display) "none")))
+             (let* ((rects (ps:chain -j-s-o-n (parse data)))
+                    (scale (min 1 (/ 480 scroll-w) (/ 4096 scroll-h)))
+                    (ctx (surface (max 1 (round (* scale scroll-w)))
+                                  (max 1 (round (* scale scroll-h)))))
+                    (index 0))
+               (setf (ps:@ ctx fill-style) (ps:@ (get-computed-style frame) color))
+               (defun lines ()
+                 (when (and (= generation next) (not picture) (not banded))
+                   (let ((end (min (ps:@ rects length) (+ index 128))))
+                     (loop while (< index end)
+                           do (let ((r (aref rects index)))
+                                (ps:chain ctx (fill-rect (* scale (aref r 0))
+                                                         (* scale (aref r 1))
+                                                         (* scale (aref r 2))
+                                                         (* scale (aref r 3))))
+                                (incf index))))
+                   (when (< index (ps:@ rects length))
+                     (request-animation-frame lines))))
+               (setf (ps:@ ctx global-alpha) 0.3)
+               (lines))))
+         (defun show-image (next url)
+           (when (and (adopt next) (not banded)
+                      (or (not picture) (/= (ps:@ picture src) url)))
+             (let ((source (ps:new (|Image|))))
+               (setf picture source
+                     (ps:@ source onload)
+                     (lambda ()
+                       (when (and (eql source picture) (not banded))
+                         (let ((ctx (surface (ps:@ source natural-width)
+                                             (ps:@ source natural-height))))
+                           (setf (ps:@ ctx global-alpha) 1)
+                           (ps:chain ctx (draw-image source 0 0)))))
+                     (ps:@ source src) url))))
+         (defun receive-band (name buffer)
+           (unless (and (eql name "nyxt-minimap-band")
+                        (>= (ps:@ buffer byte-length) 24))
+             (return-from receive-band))
+           (let* ((view (ps:new (|DataView| buffer)))
+                  (bytes (ps:new (|Uint8Array| buffer))))
+             (unless (and (= (ps:chain bytes (at 0)) 78)
+                          (= (ps:chain bytes (at 1)) 89)
+                          (= (ps:chain bytes (at 2)) 66)
+                          (= (ps:chain bytes (at 3)) 68)
+                          (= (ps:chain view (get-uint32 4 t)) generation))
+               (return-from receive-band))
+             (let* ((width (ps:chain view (get-uint32 8 t)))
+                    (height (ps:chain view (get-uint32 12 t)))
+                    (y (ps:chain view (get-uint32 16 t)))
+                    (rows (ps:chain view (get-uint32 20 t)))
+                    (had (and (> (ps:@ image width) 0)
+                              (eql (ps:@ image style display) "block")))
+                    (ctx (surface width height))
+                    (pixels (ps:new (|Uint8ClampedArray| buffer 24)))
+                    (image (ps:new (|ImageData| pixels width rows))))
+               (unless (or banded had)
+                 (setf (ps:@ ctx fill-style) "#fff")
+                 (ps:chain ctx (fill-rect 0 0 width height)))
+               (setf banded t
+                     picture nil)
+               (setf (ps:@ ctx global-alpha) 1)
+               (ps:chain ctx (put-image-data image 0 y)))))
          (defun send-scroll ()
            (setf want t)
            (when sending
@@ -741,7 +935,8 @@ PAGE may be NIL when the panel is not following a page. CEF's listener stays."
                (setf (ps:@ (ps:@ window nyxt-minimap) target) (list scroll-x next))
                (send-scroll))))
          (defun init ()
-           (when (ps:@ window nyxt-minimap)
+           (when (and (ps:@ window nyxt-minimap)
+                      (eq frame (ps:chain document (get-element-by-id "minimap-frame"))))
              (return-from init))
            (setf frame (ps:chain document (get-element-by-id "minimap-frame"))
                  image (ps:chain document (get-element-by-id "minimap-image"))
@@ -752,17 +947,9 @@ PAGE may be NIL when the panel is not following a page. CEF's listener stays."
                  (+ "color-mix(in srgb, " accent " 28%, transparent)")
                  (ps:@ box style box-shadow)
                  (+ "inset 0 0 0 1px " accent))
-           (ps:chain image (add-event-listener "load" fit))
            (when (ps:@ window |ResizeObserver|)
-             (let ((observer (ps:new (|ResizeObserver| fit)))
-                   (host (ps:chain document (get-element-by-id "minimap"))))
-               (when host
-                 (ps:chain observer (observe host)))))
-           (setf (ps:@ image draggable) ps:false)
-           (ps:chain image
-                     (add-event-listener "dragstart"
-                                         (lambda (event)
-                                           (ps:chain event (prevent-default)))))
+             (let ((observer (ps:new (|ResizeObserver| place))))
+               (ps:chain observer (observe image))))
            (ps:chain frame
                      (add-event-listener "dragstart"
                                          (lambda (event)
@@ -795,31 +982,56 @@ PAGE may be NIL when the panel is not following a page. CEF's listener stays."
                         (setf drag ps:false))))
              (ps:chain frame (add-event-listener "pointerup" end))
              (ps:chain frame (add-event-listener "pointercancel" end)))
-           (setf (ps:@ window nyxt-minimap)
-                 (ps:create show-image (lambda (url)
-                                         (unless (eql (ps:chain image (get-attribute "src")) url)
-                                           (setf (ps:@ image src) url)))
-                            show-viewport (lambda (top height left width sh ch sw)
-                                            (setf scroll-h sh
-                                                  client-h ch
-                                                  scroll-w sw
-                                                  scroll-x (* left sw))
-                                            (unless drag
-                                              (setf top-f top
-                                                    height-f height
-                                                    left-f left
-                                                    width-f width)
-                                              (place)))
+           (setf (ps:@ window cl-cef-bytes) receive-band
+                 (ps:@ window nyxt-minimap)
+                 (ps:create clear clear
+                            adopt adopt
+                            sketch sketch
+                            show-image show-image
+                            show-viewport (lambda (next top height left width sh ch sw)
+                                            (when (adopt next)
+                                              (setf scroll-h sh
+                                                    client-h ch
+                                                    scroll-w sw
+                                                    scroll-x (* left sw))
+                                              (unless drag
+                                                (setf top-f top
+                                                      height-f height
+                                                      left-f left
+                                                      width-f width)
+                                                (place))))
                             :target nil)))
          (defun boot (tries)
            (when (and (not (ps:chain document (get-element-by-id "minimap-frame")))
                       (< tries 120))
              (request-animation-frame (lambda () (boot (+ tries 1))))
              (return-from boot))
-           (init)
-           (when ready
-             (fetch ready (ps:create :mode "no-cors"))))
+           (init))
          (boot 0))))))
+
+(-> minimap-script-ready-p (minimap-panel) boolean)
+(defun minimap-script-ready-p (panel)
+  "Whether PANEL's document has the minimap script and canvas."
+  (eq t (ffi-buffer-evaluate-javascript
+         panel
+         (ps:ps (if (and (ps:@ window nyxt-minimap)
+                         (ps:chain document (get-element-by-id "minimap-image")))
+                    t
+                    nil)))))
+
+(-> minimap-await-ready (minimap-panel) t)
+(defun minimap-await-ready (panel)
+  "Mark PANEL ready once its script is in the document."
+  (run-thread "minimap-ready"
+    (loop repeat 40
+          until (or (closed-p panel) (dead-buffer-p panel) (ready-p panel))
+          do (sleep 0.1)
+             (when (and (not (ready-p panel))
+                        (minimap-script-ready-p panel))
+               (setf (ready-p panel) t)
+               (minimap-kick panel :image t)
+               (return))))
+  nil)
 
 (-> minimap-install-ui (minimap-panel) t)
 (defun minimap-install-ui (panel)
@@ -834,14 +1046,12 @@ callbacks, so this also puts the scroll reporter back."
                        "#37A8E4"))
            (scroll-url (minimap-url panel "minimap-scroll" "minimap-scroll"
                                     (lambda () (minimap-kick panel :scroll t))))
-           (ready-url (minimap-url panel "minimap-ready" "minimap-ready"
-                                   (lambda ()
-                                     (minimap-show-image panel)
-                                     (minimap-kick panel))))
            (page (mapped-page panel)))
+      (setf (ready-p panel) nil)
       (ffi-buffer-evaluate-javascript-async
        panel
-       (minimap-panel-script scroll-url ready-url accent))
+       (minimap-panel-script scroll-url accent))
+      (minimap-await-ready panel)
       (when (minimap-mappable-p page)
         (minimap-install-scroll panel page))))
   nil)
@@ -887,7 +1097,7 @@ callbacks, so this also puts the scroll reporter back."
         :touch-action "none"
         :-webkit-user-drag "none")
       '("#minimap-image"
-        :display "block"
+        :display "none"
         :width "100%"
         :height "auto"
         :pointer-events "none"
@@ -903,6 +1113,6 @@ callbacks, so this also puts the scroll reporter back."
         :pointer-events "none"))
     (:div :id "minimap"
           (:div :id "minimap-frame"
-                (:img :id "minimap-image" :alt "" :draggable "false")
+                (:canvas :id "minimap-image")
                 (:div :id "minimap-viewport")))))
 
