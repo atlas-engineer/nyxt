@@ -980,6 +980,7 @@ layout(location = 4) in float style;
 uniform vec2 grid;
 uniform ivec2 selection;
 uniform int cursorCell;
+uniform int hollowCursor;
 uniform vec3 cursorFg;
 uniform vec3 cursorBg;
 uniform vec3 selectionFg;
@@ -991,6 +992,7 @@ out vec2 vCorner;
 out vec3 vFg;
 out vec3 vBg;
 out float vStyle;
+out float vHollow;
 void main() {
   // Integer division. float mod() misses the row boundary at some column
   // counts, so every line after the first loses its left character.
@@ -1006,15 +1008,21 @@ void main() {
   vec2 local = mix(atlasInset, vec2(1.0) - atlasInset, corner);
   vUv = (origin + local) / atlasGrid;
   vCorner = corner;
-  if (id == cursorCell) {
-    vFg = cursorFg;
-    vBg = cursorBg;
-  } else if (id >= selection.x && id <= selection.y) {
+  vHollow = 0.0;
+  if (id >= selection.x && id <= selection.y) {
     vFg = selectionFg;
     vBg = selectionBg;
   } else {
     vFg = fg;
     vBg = bg;
+  }
+  if (id == cursorCell) {
+    if (hollowCursor != 0) {
+      vHollow = 1.0;
+    } else {
+      vFg = cursorFg;
+      vBg = cursorBg;
+    }
   }
   vStyle = style;
 }
@@ -1026,11 +1034,14 @@ precision highp float;
 uniform sampler2D atlas;
 uniform vec2 atlasGrid;
 uniform vec2 atlasInset;
+uniform vec3 cursorFg;
+uniform vec3 cursorBg;
 in vec2 vUv;
 in vec2 vCorner;
 in vec3 vFg;
 in vec3 vBg;
 in float vStyle;
+in float vHollow;
 out vec4 outColor;
 void main() {
   vec3 coverage = clamp(vec3(1.0) - texture(atlas, vUv).rgb, 0.0, 1.0);
@@ -1040,6 +1051,12 @@ void main() {
   }
   if (mod(vStyle, 2.0) >= 1.0 && vCorner.y > 0.86) coverage = vec3(1.0);
   outColor = vec4(mix(vBg, vFg, coverage), 1.0);
+  if (vHollow > 0.5) {
+    vec2 edge = fwidth(vCorner);
+    if (vCorner.x < edge.x || vCorner.x > 1.0 - edge.x ||
+        vCorner.y < edge.y || vCorner.y > 1.0 - edge.y)
+      outColor = vec4(distance(vBg, cursorBg) < 0.05 ? cursorFg : cursorBg, 1.0);
+  }
 }
 ")
 
@@ -1068,6 +1085,7 @@ void main() {
                 (cursor-cell -1) (copying ps:false) (anchor -1) (extent -1)
                 (dragging ps:false) (tracking 0) (pressed 0)
                 (grid-location nil) (selection-location nil) (cursor-location nil)
+                (hollow-location nil)
                 (screen-codes nil) (cell-size (ps:lisp +cell-size+))
                 (header-size (ps:lisp +header-size+))
                 (sheet (ps:chain document (create-element "canvas")))
@@ -1239,15 +1257,16 @@ void main() {
                (setf grid-location (ps:chain gl (get-uniform-location program "grid"))
                      selection-location (ps:chain gl (get-uniform-location program "selection"))
                      cursor-location (ps:chain gl (get-uniform-location program "cursorCell"))
+                     hollow-location (ps:chain gl (get-uniform-location program "hollowCursor"))
                      atlas-inset-location (ps:chain gl (get-uniform-location program "atlasInset")))
                (set-color program "cursorFg"
                           (ps:lisp (shader-color #'theme:on-action-color background)))
                (set-color program "cursorBg"
                           (ps:lisp (shader-color #'theme:action-color foreground)))
                (set-color program "selectionFg"
-                          (ps:lisp (shader-color #'theme:on-highlight-color background)))
+                          (ps:lisp (shader-color #'theme:on-action-color background)))
                (set-color program "selectionBg"
-                          (ps:lisp (shader-color #'theme:highlight-color foreground)))
+                          (ps:lisp (shader-color #'theme:action-color foreground)))
                (ps:chain gl (uniform2f (ps:chain gl (get-uniform-location program "atlasGrid"))
                                        atlas-cols atlas-rows))
                (ps:chain gl (clear-color (ps:lisp (/ (first background) 255.0))
@@ -1283,6 +1302,7 @@ void main() {
                  (ps:chain gl (viewport 0 (- (ps:@ canvas height) height) width height)))
                (ps:chain gl (uniform2f grid-location cols rows))
                (ps:chain gl (uniform1i cursor-location cursor-cell))
+               (ps:chain gl (uniform1i hollow-location (if copying 1 0)))
                (ps:chain gl (uniform2i selection-location (min anchor extent)
                                        (if (or (< anchor 0) (= anchor extent))
                                            -1 (max anchor extent))))
