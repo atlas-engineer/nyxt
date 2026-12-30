@@ -34,7 +34,7 @@ sudo flatpak install -y --noninteractive flathub \
     "${sdk}//${runtime_version}"
 
 CEF_VERSION="${CEF_VERSION:-150.0.22+gc1a097e+chromium-150.0.7871.256}"
-CEF_SHA1="${CEF_SHA1:-3bded83349c8c8aeed0bfbff97ccbe03246e6958}"
+CEF_SHA1="${CEF_SHA1:-ab864fbb4af914f14067ea0bd62be52a8c252e4f}"
 jobs=$(nproc 2>/dev/null || echo 2)
 export CMAKE_BUILD_PARALLEL_LEVEL="$jobs"
 
