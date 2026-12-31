@@ -163,6 +163,10 @@ prompt buffer.")
     (make-instance 'history-file)
     :type history-file
     :documentation "A file to persist history data across sessions.")
+   (permissions-file
+    (make-instance 'permissions-file)
+    :type permissions-file
+    :documentation "A file of saved camera, microphone, notification, and location decisions.")
    (history-vector
     (make-array 0 :fill-pointer t :adjustable t)
     :type vector

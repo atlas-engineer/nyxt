@@ -106,6 +106,7 @@
                  (:file "window")
                  (:file "mode")
                  (:file "history")
+                 (:file "permissions")
                  (:file "spinneret-tags")
                  (:file "browser")
                  (:file "foreign-interface")
