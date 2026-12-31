@@ -62,7 +62,8 @@ listed and chosen from with the command `set-action-on-return' (bound to
        "shift-keypadenter" 'toggle-mark-forwards
        "tab" 'insert-current-suggestion
        "C-c C-f" 'toggle-actions-on-current-suggestion
-       "C-]" 'toggle-attributes-display)
+       "C-]" 'toggle-attributes-display
+       "C-shift-]" 'toggle-attributes-display-all)
       keyscheme:cua
       (list
        "C-up" 'first-suggestion
@@ -286,6 +287,31 @@ command does nothing there."
       (setf (prompter:active-attributes-keys source)
             attributes)
       (prompt-render-suggestions prompt-buffer))))
+
+(define-command-prompt attributes-display-all
+    (prompt-buffer &key (source (current-source prompt-buffer)))
+  "Display every attribute of SOURCE."
+  (unless (typep source 'prompter:composite-source)
+    (setf (prompter:active-attributes-keys source)
+          (prompter:attributes-keys-non-default source))
+    (prompt-render-suggestions prompt-buffer)))
+
+(define-command-prompt attributes-display-none
+    (prompt-buffer &key (source (current-source prompt-buffer)))
+  "Display only the default attribute of SOURCE."
+  (unless (typep source 'prompter:composite-source)
+    (setf (prompter:active-attributes-keys source) '())
+    (prompt-render-suggestions prompt-buffer)))
+
+(define-command-prompt toggle-attributes-display-all
+    (prompt-buffer &key (source (current-source prompt-buffer)))
+  "Toggle whether every attribute of SOURCE is displayed."
+  (unless (typep source 'prompter:composite-source)
+    (if (set-difference (prompter:attributes-keys-non-default source)
+                        (prompter:active-attributes-keys source)
+                        :test #'string=)
+        (attributes-display-all prompt-buffer :source source)
+        (attributes-display-none prompt-buffer :source source))))
 
 (define-class prompt-buffer-command-source (command-source)
   ((prompter:name "Prompt buffer commands")
