@@ -135,7 +135,8 @@ Note that by changing the default value, modifier keys can be remapped.")
     :documentation "Store all GObject signal handler IDs so that we can
 disconnect the signal handler when the object is finalized.")
    (handle-permission-requests-p
-    nil
+    t
+    :type boolean
     :documentation "Whether permission requests are handled.
 When non-nil, they are handled by `process-permission-request'.  Otherwise, all
 requests are denied.")
@@ -1658,41 +1659,54 @@ non-null pointer."
           (webkit:webkit-script-dialog-unref dialog))
         t))))
 
-(defun process-permission-request (web-view request)
+(defun gtk-saved-permissions (request)
+  (etypecase request
+    (webkit:webkit-geolocation-permission-request '(:geolocation))
+    (webkit:webkit-notification-permission-request '(:notifications))
+    (webkit:webkit-user-media-permission-request
+     (or (append (when (webkit:webkit-user-media-permission-is-for-audio-device request)
+                   '(:microphone))
+                 (when (webkit:webkit-user-media-permission-is-for-video-device request)
+                   '(:camera)))
+         '(:camera :microphone)))
+    (webkit:webkit-pointer-lock-permission-request nil)
+    (webkit:webkit-device-info-permission-request nil)
+    (webkit:webkit-install-missing-media-plugins-permission-request nil)
+    (webkit:webkit-media-key-system-permission-request nil)
+    (webkit:webkit-website-data-access-permission-request nil)))
+
+(defun process-permission-request (buffer web-view request)
   (g:g-object-ref (g:pointer request))
   (run-thread "permission requester"
-    (if-confirm ((format
-                  nil "[~a] ~a"
-                  (webkit:webkit-web-view-uri web-view)
-                  (etypecase request
-                    (webkit:webkit-geolocation-permission-request
-                     "Grant this website geolocation access?")
-                    (webkit:webkit-notification-permission-request
-                     "Grant this website notifications access?")
-                    (webkit:webkit-pointer-lock-permission-request
-                     "Grant this website pointer access?")
-                    (webkit:webkit-device-info-permission-request
-                     "Grant this website device info access?")
-                    (webkit:webkit-install-missing-media-plugins-permission-request
-                     (format nil "Grant this website a media install permission for ~s?"
-                             (webkit:webkit-install-missing-media-plugins-permission-request-get-description
-                              request)))
-                    (webkit:webkit-media-key-system-permission-request
-                     (format nil "Grant this website an EME ~a key access?"
-                             (webkit:webkit-media-key-system-permission-get-name request)))
-                    (webkit:webkit-user-media-permission-request
-                     (format nil "Grant this website a~@[~*n audio~]~@[~* video~] access?"
-                             (webkit:webkit-user-media-permission-is-for-audio-device request)
-                             (webkit:webkit-user-media-permission-is-for-video-device request)))
-                    (webkit:webkit-website-data-access-permission-request
-                     (format nil "Grant ~a an access to ~a data?"
-                             (webkit:webkit-website-data-access-permission-request-get-requesting-domain
-                              request)
-                             (webkit:webkit-website-data-access-permission-request-get-current-domain
-                              request)))))
-                 :yes "grant" :no "deny")
-        (webkit:webkit-permission-request-allow request)
-        (webkit:webkit-permission-request-deny request))))
+    (let* ((saved (gtk-saved-permissions request))
+           (origin (webkit:webkit-web-view-uri web-view))
+           (granted (if saved
+                        (nyxt::decide-permissions buffer origin saved)
+                        (if-confirm ((format
+                                      nil "[~a] ~a"
+                                      origin
+                                      (etypecase request
+                                        (webkit:webkit-pointer-lock-permission-request
+                                         "Grant this website pointer access?")
+                                        (webkit:webkit-device-info-permission-request
+                                         "Grant this website device info access?")
+                                        (webkit:webkit-install-missing-media-plugins-permission-request
+                                         (format nil "Grant this website a media install permission for ~s?"
+                                                 (webkit:webkit-install-missing-media-plugins-permission-request-get-description
+                                                  request)))
+                                        (webkit:webkit-media-key-system-permission-request
+                                         (format nil "Grant this website an EME ~a key access?"
+                                                 (webkit:webkit-media-key-system-permission-get-name request)))
+                                        (webkit:webkit-website-data-access-permission-request
+                                         (format nil "Grant ~a an access to ~a data?"
+                                                 (webkit:webkit-website-data-access-permission-request-get-requesting-domain
+                                                  request)
+                                                 (webkit:webkit-website-data-access-permission-request-get-current-domain
+                                                  request)))))
+                                     :yes "grant" :no "deny")))))
+      (if granted
+          (webkit:webkit-permission-request-allow request)
+          (webkit:webkit-permission-request-deny request)))))
 
 (defun process-notification (web-view notification)
   (when (native-dialogs *browser*)
@@ -1840,7 +1854,9 @@ non-null pointer."
         (connect-signal-function buffer "run-file-chooser" #'process-file-chooser-request)
         (connect-signal-function buffer "run-color-chooser" #'process-color-chooser-request)
         (when (handle-permission-requests-p buffer)
-          (connect-signal-function buffer "permission-request" #'process-permission-request))
+          (connect-signal-function buffer "permission-request"
+                                   (lambda (web-view request)
+                                     (process-permission-request buffer web-view request))))
         (connect-signal-function buffer "show-notification" #'process-notification)
         (connect-signal buffer "load-failed-with-tls-errors" nil (web-view failing-url certificate errors)
           (declare (ignore web-view certificate errors))
