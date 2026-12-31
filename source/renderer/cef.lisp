@@ -645,6 +645,38 @@ register the functions that follow a page."
     (when (and symbol (fboundp symbol))
       (funcall symbol buffer))))
 
+(defun handle-media-access-permission (buffer data)
+  "Answer a CEF media access request described by DATA."
+  (let ((request-id (assoc-value data :request-id))
+        (answered nil))
+    (unwind-protect
+         (let* ((mask (or (assoc-value data :permissions) 0))
+                (origin (or (assoc-value data :origin) ""))
+                (permissions (nyxt::media-permission-names mask))
+                (granted (and buffer
+                              (not (nyxt::dead-buffer-p buffer))
+                              (nyxt::decide-permissions buffer origin permissions))))
+           (cef:media-access-continue request-id (if granted mask 0))
+           (setf answered t))
+      (unless (or answered (null request-id))
+        (cef:media-access-continue request-id 0)))))
+
+(defun handle-permission-prompt (buffer data)
+  "Answer a CEF permission prompt described by DATA."
+  (let ((prompt-id (assoc-value data :prompt-id))
+        (answered nil))
+    (unwind-protect
+         (let* ((mask (or (assoc-value data :permissions) 0))
+                (origin (or (assoc-value data :origin) ""))
+                (permissions (nyxt::prompt-permission-names mask))
+                (granted (and buffer
+                              (not (nyxt::dead-buffer-p buffer))
+                              (nyxt::decide-permissions buffer origin permissions))))
+           (cef:permission-prompt-continue prompt-id (if granted :accept :deny))
+           (setf answered t))
+      (unless (or answered (null prompt-id))
+        (cef:permission-prompt-continue prompt-id :deny)))))
+
 (defmethod initialize-listeners ((buffer cef-buffer))
   (cef:add-listener buffer :focus
                     (lambda (buffer event)
@@ -737,7 +769,17 @@ register the functions that follow a page."
                           (populate-context-menu buffer)))
       (cef:add-listener buffer :context-menu-command
                         (lambda (buffer data)
-                          (run-context-menu-command buffer data))))))
+                          (run-context-menu-command buffer data)))
+      (cef:add-listener buffer :media-access-permission
+                        (lambda (buffer data)
+                          (run-thread "media-permission"
+                            (handle-media-access-permission buffer data))
+                          t))
+      (cef:add-listener buffer :permission-prompt
+                        (lambda (buffer data)
+                          (run-thread "permission-prompt"
+                            (handle-permission-prompt buffer data))
+                          t)))))
 
 (defmethod ffi-buffer-initialize-foreign-object ((buffer prompt-buffer))
   (unless (cef:web-contents buffer)
