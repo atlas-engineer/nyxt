@@ -123,6 +123,17 @@ When the user is unspecified, take the current one."
   (lambda (pathname)
     (string-equal (pathname-type pathname) ext)))
 
+(export-always 'path-filter)
+(defgeneric path-filter (source path)
+  (:documentation "Return non-nil when PATH should appear in SOURCE."))
+
+(export-always 'open-file-function)
+(defgeneric open-file-function (source filename &key buffer supported-p new-buffer-p)
+  (:documentation "Open FILENAME for SOURCE.
+BUFFER is the buffer to load into when NEW-BUFFER-P is nil.
+SUPPORTED-P is true when Nyxt can open the file itself.
+NEW-BUFFER-P is true when the file should open in a new buffer."))
+
 (defun make-file-source-preprocessor ()
   "Return a preprocessor that lists all files satisfying `extensions' and
 `allow-directories'.
@@ -136,16 +147,8 @@ It's suitable for `prompter:filter-preprocessor'."
       (prompter:filter-exact-matches
        (prompter:ensure-suggestions-list
         source
-        (sera:filter
-         (or (path-filter source)
-             (lambda (path)
-               (or (and (uiop:directory-pathname-p path)
-                        (allow-directories source))
-                   (and (uiop:file-pathname-p path)
-                        (or (null (extensions source))
-                            (str:s-member (extensions source)
-                                          (pathname-type path)))))))
-         (directory-elements directory)))
+        (sera:filter (lambda (path) (path-filter source path))
+                     (directory-elements directory)))
        source
        input))))
 
@@ -168,12 +171,6 @@ When nil, all extensions are allow-listed.")
     t
     :type boolean
     :documentation "Whether directories are displayed.")
-   (path-filter
-    nil
-    :type (or null (function (pathname) boolean))
-    :documentation "Function defining a predicate to filter files.
-It takes a pathname and returns a boolean.  For simpler cases, use
-`allow-directories'.")
    (supported-media-types
     ;; https://developer.mozilla.org/en-US/docs/Web/Media/Formats/Image_types
     ;; and https://developer.mozilla.org/en-US/docs/Web/Media/Formats/Containers
@@ -190,23 +187,19 @@ It takes a pathname and returns a boolean.  For simpler cases, use
       "pdf" "txt" "org")
     :type (list-of string)
     :documentation "Media types that Nyxt opens.
-Other formats are opened relying on the OS.")
-   (open-file-function
-    #'default-open-file-function
-    ;; TODO: Allow `data-path's?
-    :type (function ((or string pathname) &key
-                     (:supported-p boolean)
-                     (:new-buffer-p boolean)))
-    :documentation "Function used to open files.
-Take the file name as the first argument and accept two keyword arguments:
-
-- :supported-p as to whether the file extension is supported by Nyxt (i.e. its
-  extension is one of `supported-media-types');
-- :new-buffer-p as to whether the file should be opened in a new buffer."))
+Other formats are opened relying on the OS."))
   (:export-class-name-p t)
   (:export-accessor-names-p t)
   (:documentation "Prompt source for file(s) on the disk.")
   (:metaclass user-class))
+
+(defmethod path-filter ((source file-source) path)
+  (or (and (uiop:directory-pathname-p path)
+           (allow-directories source))
+      (and (uiop:file-pathname-p path)
+           (or (null (extensions source))
+               (str:s-member (extensions source)
+                             (pathname-type path))))))
 
 (define-class open-file-source (file-source)
   ((buffer nil :type (maybe buffer)))
@@ -246,18 +239,18 @@ If FILES are not provided, prompt for them."
             "Open files with `open-file-function'."
             ;; Open first file according to `open-file-in-new-buffer-p'
             (let ((file (first files)))
-              (funcall (open-file-function source)
-                       file
-                       :buffer (buffer source)
-                       :new-buffer-p (open-file-in-new-buffer-p source)
-                       :supported-p (supported-media-or-directory file source)))
+              (open-file-function source
+                                  file
+                                  :buffer (buffer source)
+                                  :new-buffer-p (open-file-in-new-buffer-p source)
+                                  :supported-p (supported-media-or-directory file source)))
             ;; Open the rest of the files in new buffers unconditionally.
             (dolist (file (rest files))
-              (funcall (open-file-function source)
-                       file
-                       :buffer (buffer source)
-                       :new-buffer-p t
-                       :supported-p (supported-media-or-directory file source))))
+              (open-file-function source
+                                  file
+                                  :buffer (buffer source)
+                                  :new-buffer-p t
+                                  :supported-p (supported-media-or-directory file source))))
           (lambda-command delete-file* (files)
             "Delete files."
             (mapcar #'delete-file files))
@@ -292,7 +285,7 @@ Nyxt and those that are opened externally.
 NEW-BUFFER-P defines whether the file/directory is opened in a new buffer.
 SUPPORTED-P says whether the file can be opened by Nyxt.
 
-Can be used as a `open-file-function'."
+The default `open-file-function' method calls this function."
   (handler-case
       (cond
         (supported-p
@@ -318,6 +311,14 @@ Can be used as a `open-file-function'."
     ;; We can probably signal something and display a notification.
     (error (c) (log:error "Opening ~a: ~a~&" filename c))))
 
+(defmethod open-file-function ((source file-source) filename
+                               &key buffer supported-p new-buffer-p)
+  (declare (ignore source))
+  (default-open-file-function filename
+                             :buffer buffer
+                             :supported-p supported-p
+                             :new-buffer-p new-buffer-p))
+
 (define-command-global open-file
     (buffer &key (default-directory
                   (if (quri:uri-file-p (url buffer))
@@ -333,8 +334,8 @@ fuzzy suggestion.
 DEFAULT-DIRECTORY specifies which directory to start from. Defaults to user home
 directory.
 
-By default, it uses the `xdg-open' command. The user can override the
-`open-file-function' of `file-source' which takes the filename (or
+By default, it uses the `xdg-open' command. The user can specialize
+`open-file-function' on `file-source'. The method takes the filename (or
 directory name) as parameter.
 
 `file-source' also has `supported-media-types'. You can append new types to

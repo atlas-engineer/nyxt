@@ -15,9 +15,6 @@ It inherits from `nyxt/mode/repeat:repeat-mode'."
 A positive velocity corresponds to scrolling down, a negative velocity
 corresponds to scrolling up.")
    (nyxt/mode/repeat:repeat-interval 0.10)
-   ;; We're overriding it explicitly so that the cleanup of repeat-mode does not
-   ;; erase the repeat action.
-   (nyxt/mode/process:cleanup nil)
    (keyscheme-map
     (define-keyscheme-map "cruise-control-mode" ()
       keyscheme:default
@@ -40,6 +37,11 @@ corresponds to scrolling up.")
     (lambda (mode)
       (unless (zerop (velocity mode))
         (nyxt/mode/document:scroll-down (buffer mode) :y-pixels (velocity mode)))))))
+
+;; The cleanup of repeat-mode would erase the repeat action.
+(defmethod nyxt/mode/process:cleanup ((mode cruise-control-mode) url)
+  (declare (ignore mode url))
+  nil)
 
 (define-command velocity-incf ((cruise-control cruise-control-mode))
   "Increase the velocity."

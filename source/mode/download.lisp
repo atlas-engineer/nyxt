@@ -81,12 +81,6 @@ Example: open the loaded files with XDG-open
                  (uiop:native-namestring
                    (nyxt/mode/download:destination-path download)))))
        :name 'xdg-open-download)))))")
-   (cancel-function
-    nil
-    :export t
-    :type (or null function)
-    :documentation "The function that cancels the download.
-It can be set by the download engine.")
    (progress-text
     (make-instance 'user-interface:paragraph)
     :export nil)
@@ -117,8 +111,9 @@ An open page is focused without loading it again."
     (list-downloads)))
 
 (defmethod cancel-download ((download download))
-  "Call `cancel-function' with URL as argument."
-  (funcall (cancel-function download))
+  "Cancel DOWNLOAD.
+Renderer methods stop the transfer. This method reports the cancel and
+shows the downloads page."
   (echo "Download canceled: ~a." (url download))
   (focus-downloads))
 

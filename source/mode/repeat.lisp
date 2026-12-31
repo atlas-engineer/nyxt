@@ -13,7 +13,7 @@ Parts of the API are:
   - `make-repeat-command-dispatcher'.
   - `skip-repeat-dispatch'.
 
-`repeat-mode' is based on `nyxt/mode/process:process-mode' and customizes the
+`repeat-mode' is based on `nyxt/mode/process:process-mode' and specializes
 `nyxt/mode/process:firing-condition', `nyxt/mode/process:action', and
 `nyxt/mode/process:cleanup' to repeat the action on the dedicated thread.
 
@@ -43,31 +43,31 @@ internal programming APIs."
     nil
     :type (or null (function (repeat-mode)))
     :documentation "The action to repeat.
-It takes a `repeat-mode' instance as argument.")
-   (nyxt/mode/process:firing-condition
-    (lambda (path-url mode)
-      (declare (ignore path-url))
-      (when (repeat-interval mode)
-        (sleep (repeat-interval mode)))
-      (cond ((repeat-count mode)
-             (if (zerop (repeat-count mode))
-                 :return
-                 (decf (repeat-count mode))))
-            (t t)))
-    :documentation "See `nyxt/mode/process:firing-condition'.")
-   (nyxt/mode/process:action
-    (lambda (path-url mode)
-      (declare (ignore path-url))
-      (funcall* (repeat-action mode) mode))
-    :documentation "See `nyxt/mode/process:action'.")
-   (nyxt/mode/process:cleanup
-    (lambda (path-url mode)
-      (declare (ignore path-url))
-      ;; Needed since the mode object might not have been garbage collected.
-      (setf (repeat-action mode) nil
-            (repeat-count mode) nil
-            (repeat-interval mode) 1.0))
-    :documentation "See `nyxt/mode/process:cleanup'.")))
+It takes a `repeat-mode' instance as argument.")))
+
+(defmethod nyxt/mode/process:process-runs-p ((mode repeat-mode))
+  t)
+
+(defmethod nyxt/mode/process:firing-condition ((mode repeat-mode) url)
+  (declare (ignore url))
+  (when (repeat-interval mode)
+    (sleep (repeat-interval mode)))
+  (cond ((repeat-count mode)
+         (if (zerop (repeat-count mode))
+             :return
+             (decf (repeat-count mode))))
+        (t t)))
+
+(defmethod nyxt/mode/process:action ((mode repeat-mode) url)
+  (declare (ignore url))
+  (funcall* (repeat-action mode) mode))
+
+(defmethod nyxt/mode/process:cleanup ((mode repeat-mode) url)
+  (declare (ignore url))
+  ;; Needed since the mode object might not have been garbage collected.
+  (setf (repeat-action mode) nil
+        (repeat-count mode) nil
+        (repeat-interval mode) 1.0))
 
 (defmethod enable ((mode repeat-mode) &key)
   ;; TODO: Remember prompt input now that we have prompt-buffer hooks.

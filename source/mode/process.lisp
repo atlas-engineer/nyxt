@@ -8,9 +8,12 @@ file/directory.
 APIs that `process-mode' has:
 - Slots:
   - `path-url' to set the path tracked by the mode.
+- Methods:
+  - `process-runs-p' reports whether enabling the mode should start its thread.
   - `firing-condition', continuously checked for whether to run the...
   - `action'---the actual thing to run.
   - `cleanup' runs after `firing-condition' returns :RETURN to clean up the mode.
+- Slots continued:
   - `thread' as the thread that all the `action's happen on. Usually needs not
     be altered, because the default is intuitive enough.
 - Internal helpers:
@@ -40,23 +43,6 @@ internal programming APIs."
     :type (or quri:uri null)
     :documentation "URL where `action' runs.
 It's not necessarily the same as the current buffer's URL.")
-   (firing-condition
-    t
-    :type (or boolean (function (quri:uri process-mode)))
-    :documentation "The condition for triggering `action'.
-It's either a boolean (T to always fire, NIL to never fire) or a function of the
-URL and mode instance.  When the function returns :RETURN, the process is
-stopped.")
-   (action
-    nil
-    :type (or (function (quri:uri process-mode)) null)
-    :documentation "Function that takes a URL and a `process-mode' instance as
-arguments.")
-   (cleanup
-    nil
-    :type (or (function (quri:uri process-mode)) null)
-    :documentation "Function to run when process ends.
-Accepts the path to the acted-on document and `process-mode' instance.")
    (thread
     nil
     :type (or bt:thread null)
@@ -64,22 +50,45 @@ Accepts the path to the acted-on document and `process-mode' instance.")
     :documentation "Thread where `action' runs."))
   (:toggler-command-p nil))
 
+(export-always 'process-runs-p)
+(defgeneric process-runs-p (mode)
+  (:method ((mode process-mode))
+    nil)
+  (:documentation "Return non-nil when enabling MODE should start its thread."))
+
+(export-always 'firing-condition)
+(defgeneric firing-condition (mode url)
+  (:method ((mode process-mode) url)
+    (declare (ignore mode url))
+    t)
+  (:documentation "Return whether ACTION should run for MODE at URL.
+When the method returns :RETURN, the process is stopped."))
+
+(export-always 'action)
+(defgeneric action (mode url)
+  (:method ((mode process-mode) url)
+    (declare (ignore mode url))
+    nil)
+  (:documentation "Run the process action for MODE at URL."))
+
+(export-always 'cleanup)
+(defgeneric cleanup (mode url)
+  (:method ((mode process-mode) url)
+    (declare (ignore mode url))
+    nil)
+  (:documentation "Clean up MODE after the process at URL ends."))
+
 (defmethod thread-alive-p ((mode process-mode))
   (and (thread mode) (bt:thread-alive-p (thread mode))))
 
 (defmethod enable ((mode process-mode) &key)
-  (when (and (firing-condition mode)
-             (action mode)
+  (when (and (process-runs-p mode)
              (not (thread-alive-p mode)))
     (setf (path-url mode)
           (or (path-url mode) (url (buffer mode))))
     (setf (thread mode)
           (run-thread "process"
-            (loop with cond = (firing-condition mode)
-                  with cond-func = (typecase cond
-                                     (function cond)
-                                     (boolean (constantly cond)))
-                  for condition-value = (funcall cond-func (path-url mode) mode)
+            (loop for condition-value = (firing-condition mode (path-url mode))
                   when (eq condition-value :return)
                     do (progn
                          (disable-modes* (sera:class-name-of mode) (buffer mode))
@@ -87,10 +96,10 @@ Accepts the path to the acted-on document and `process-mode' instance.")
                   else
                     when condition-value
                       do (sera:synchronized (mode)
-                           (funcall* (action mode) (path-url mode) mode)))))))
+                           (action mode (path-url mode))))))))
 
 (defmethod call-cleanup ((mode process-mode) &key)
-  (funcall* (cleanup mode) (path-url mode) mode))
+  (cleanup mode (path-url mode)))
 
 (defmethod disable ((mode process-mode) &key)
   (call-cleanup mode)

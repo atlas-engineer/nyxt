@@ -960,14 +960,19 @@ for info in z.infolist():
   (prompt1 :prompt "Extension directory or package"
            :extra-modes 'nyxt/mode/file-manager:file-manager-mode
            :input (uiop:native-namestring (cef-download-directory))
-           :sources (make-instance 'nyxt/mode/file-manager:file-source
+           :sources (make-instance 'extension-file-source
                                    :name "Extensions"
                                    :enable-marks-p nil
-                                   :allow-directories t
-                                   :path-filter
-                                   (lambda (path)
-                                     (or (uiop:directory-pathname-p path)
-                                         (archive-type-p path))))))
+                                   :allow-directories t)))
+
+(define-class extension-file-source (nyxt/mode/file-manager:file-source)
+  ()
+  (:documentation "File source that lists directories and extension packages."))
+
+(defmethod nyxt/mode/file-manager:path-filter ((source extension-file-source) path)
+  (declare (ignore source))
+  (or (uiop:directory-pathname-p path)
+      (archive-type-p path)))
 
 (-> extension-name-list (list) string)
 (defun extension-name-list (results)

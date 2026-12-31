@@ -423,16 +423,16 @@ SIGTERM takes the process down in the kernel and leaves them running."
   (setf (nyxt/mode/download:status download)
         (download-status-keyword (cef:state (remote-object download)))))
 
+(defmethod nyxt/mode/download::cancel-download :before ((download cef-download))
+  (cef:cancel (remote-object download)))
+
 (defun apply-download-update (download-item url state received-bytes percent-complete save-path)
   (let ((download (find download-item (downloads *browser*) :key #'remote-object)))
     (unless download
       (setf download (make-instance 'nyxt/mode/download:download
                                     :remote-object download-item
                                     :url url))
-      (push download (downloads *browser*))
-      (setf (nyxt/mode/download::cancel-function download)
-            (lambda ()
-              (cef:cancel (remote-object download)))))
+      (push download (downloads *browser*)))
     (setf (url download) url
           (nyxt/mode/download:bytes-downloaded download) received-bytes
           (nyxt/mode/download:completion-percentage download) (float percent-complete 1.0)

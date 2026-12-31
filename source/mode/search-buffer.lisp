@@ -426,17 +426,6 @@ MARK-P accepts the following values:
 (define-class search-buffer-source (prompter:source)
   ((prompter:name "Matches")
    (buffer nil :type (maybe buffer))
-   (test-function
-    nil
-    :type (or null function)
-    :documentation "The function that determines whether a search match is found.
-
-When nil, the logic behind `smart-case-test' is applied, i.e. the search becomes
-case sensitive if upper case characters are used in the query.
-
-Set it to perform case-insensitive queries only:
-\(define-configuration nyxt/mode/search-buffer:search-buffer-source
-  ((nyxt/mode/search-buffer:test-function #'string-equal)))")
    (maximum-marked-matches
     1000
     :type integer
@@ -471,7 +460,7 @@ For shorter search patterns, `initial-delay' applies.")
             (sleep (initial-delay source)))
           (search-document input
                            :buffer buffer
-                           :test (or (test-function source) (smart-case-test input))
+                           :test (test-function source input)
                            :mark-p (maximum-marked-matches source))))))
    (prompter:actions-on-return
     (lambda-command maybe-remove-search-marks (marks)
@@ -494,6 +483,21 @@ For shorter search patterns, `initial-delay' applies.")
   (:metaclass user-class)
   (:documentation "The source for search suggestions.
 Fetches all the suggestions in `buffer' that match the input as per `test-function'."))
+
+(export-always 'test-function)
+(defgeneric test-function (source input)
+  (:documentation "Return the match test for SOURCE and INPUT.
+The default method uses `smart-case-test': INPUT with any uppercase character
+is matched case-sensitively, otherwise case-insensitively.
+
+Specialize this to force one comparison:
+\(defmethod nyxt/mode/search-buffer:test-function
+    ((source nyxt/mode/search-buffer:search-buffer-source) input)
+  (declare (ignore input))
+  #'string-equal)"))
+
+(defmethod test-function ((source search-buffer-source) input)
+  (smart-case-test input))
 
 (defmethod initialize-instance :after
     ((source search-buffer-source)

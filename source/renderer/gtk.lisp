@@ -2358,6 +2358,10 @@ WebKit's filter language accepts a restricted regular expression."
             suggested-file-name)
         suggested-file-name)))
 
+(defmethod nyxt/mode/download::cancel-download :before ((download gtk-download))
+  (setf (nyxt/mode/download:status download) :canceled)
+  (webkit:webkit-download-cancel (gtk-object download)))
+
 (defun wrap-download (webkit-download)
   (let ((download-buffer (find (webkit:webkit-download-get-web-view webkit-download)
                                (buffer-list) :key #'gtk-object)))
@@ -2366,10 +2370,6 @@ WebKit's filter language accepts a restricted regular expression."
                                          :url (webkit:webkit-uri-request-uri
                                                (webkit:webkit-download-get-request webkit-download))
                                          :gtk-object webkit-download)))
-      (setf (nyxt/mode/download::cancel-function download)
-            (lambda ()
-              (setf (nyxt/mode/download:status download) :canceled)
-              (webkit:webkit-download-cancel webkit-download)))
       (push download (downloads *browser*))
       (connect-signal download "received-data" nil (webkit-download data-length)
         (declare (ignore data-length))
