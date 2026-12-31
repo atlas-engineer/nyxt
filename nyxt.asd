@@ -203,6 +203,7 @@
                (:file "urls")
                (:file "user-script-parsing")
                (:file "history")
+               (:file "permissions")
                (:file "session")
                (:file "buffer")
                (:file "command")
