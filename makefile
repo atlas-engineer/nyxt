@@ -32,7 +32,7 @@ lisp_eval:=$(LISP) $(LISP_FLAGS) \
 	--eval '(require "asdf")' \
 	--eval '(load "$(OCICL_RUNTIME)")' \
 	--eval '(setf ocicl-runtime:*download* nil)' \
-	--eval '(push (lambda (name) (let ((name (asdf:coerce-name name))) (when (or (string= name "nyxt") (uiop:string-prefix-p "nyxt/" name)) (pathname "$(makefile_dir)nyxt.asd")))) asdf:*system-definition-search-functions*)' \
+	--eval '(push (lambda (name) (let ((name (asdf:coerce-name name))) (cond ((or (string= name "nyxt") (uiop:string-prefix-p "nyxt/" name)) (pathname "$(makefile_dir)nyxt.asd")) ((string= name "clss") (pathname "$(makefile_dir)libraries/clss/clss.asd"))))) asdf:*system-definition-search-functions*)' \
 	--eval '(asdf:load-asd "$(makefile_dir)/libraries/nasdf/nasdf.asd")' \
 	--eval '(asdf:load-asd "$(makefile_dir)/nyxt.asd")' \
 	--eval
@@ -69,7 +69,7 @@ check: ocicl-install
 .PHONY: integration
 integration: ocicl-install
 	XDG_SESSION_TYPE=x11 DISPLAY=$${DISPLAY:-:1} $(lisp_eval) \
-		"(progn (push (lambda (name) (let ((name (asdf:coerce-name name))) (when (or (string= name \"nyxt\") (uiop:string-prefix-p \"nyxt/\" name)) #p\"$(makefile_dir)nyxt.asd\"))) asdf:*system-definition-search-functions*) (asdf:test-system :nyxt/integration))"
+		"(progn (push (lambda (name) (let ((name (asdf:coerce-name name))) (cond ((or (string= name \"nyxt\") (uiop:string-prefix-p \"nyxt/\" name)) #p\"$(makefile_dir)nyxt.asd\") ((string= name \"clss\") #p\"$(makefile_dir)libraries/clss/clss.asd\")))) asdf:*system-definition-search-functions*) (asdf:test-system :nyxt/integration))"
 
 .PHONY: clean
 clean:

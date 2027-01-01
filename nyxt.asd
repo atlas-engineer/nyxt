@@ -8,6 +8,14 @@
 ;; instead.
 (setf (logical-pathname-translations "NYXT") nil)
 
+(let ((clss-asd (merge-pathnames "libraries/clss/clss.asd"
+                                 (uiop:pathname-directory-pathname
+                                  (or *load-truename* *compile-file-truename*)))))
+  (push (lambda (name)
+          (when (string= (asdf:coerce-name name) "clss")
+            clss-asd))
+        asdf:*system-definition-search-functions*))
+
 (defsystem "nyxt"
   :defsystem-depends-on ("nasdf")
   :class :nasdf-system
