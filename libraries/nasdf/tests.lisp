@@ -16,11 +16,16 @@ specified by the `test-suite-args' slot."))
 
 (defmethod perform ((op test-op) (c nasdf-test-system))
   (destructuring-bind (&key package tags exclude-tags &allow-other-keys) (test-suite-args c)
-    (let ((output (symbol-call
-                   :lisp-unit2 :run-tests
-                   :package package
-                   :tags tags
-                   :run-contexts (find-symbol* :with-summary-context :lisp-unit2)))))))
+    (let ((results (symbol-call
+                    :lisp-unit2 :run-tests
+                    :package package
+                    :tags tags
+                    :exclude-tags exclude-tags
+                    :run-contexts (list (find-symbol* :with-summary-context :lisp-unit2)))))
+      (when (or (symbol-call :lisp-unit2 :failed results)
+                (symbol-call :lisp-unit2 :errors results)
+                (symbol-call :lisp-unit2 :missing results))
+        (error "Test suite ~a failed." (component-name c))))))
 
 (export-always 'print-benchmark)
 (defun print-benchmark (benchmark-results)
