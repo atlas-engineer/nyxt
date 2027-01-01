@@ -56,7 +56,11 @@
   ((web-contexts
     (make-hash-table :test 'equal)
     :export nil
-    :documentation "A table mapping strings to `webkit-web-context' objects."))
+    :documentation "A table mapping strings to `webkit-web-context' objects.")
+   (network-sessions
+    (make-hash-table :test 'equal)
+    :export nil
+    :documentation "A table mapping strings to `webkit-network-session' objects."))
   (:export-class-name-p t)
   (:export-accessor-names-p t)
   (:metaclass user-class)
@@ -120,6 +124,7 @@ This is done so that the UI is computed efficiently.")
   ((gtk-object)
    (modifier-plist
     '(:control-mask "control"
+      :alt-mask "meta"
       :mod1-mask "meta"
       :mod5-mask nil
       :shift-mask "shift"
@@ -160,12 +165,21 @@ requests are denied.")
 
 (defmethod input-modifier-translator ((buffer gtk-buffer) input-event-modifier-state)
   "Return a list of modifier keys understood by `keymaps:make-key'."
-  (when-let ((state input-event-modifier-state))
-    (delete nil
-            (mapcar (lambda (modifier) (getf (modifier-plist buffer) modifier)) state))))
+  (let ((state (etypecase input-event-modifier-state
+                 (null nil)
+                 (list input-event-modifier-state)
+                 (integer
+                  (cffi:foreign-bitfield-symbols 'gdk:modifier-type
+                                                 input-event-modifier-state)))))
+    (when state
+      (delete nil
+              (mapcar (lambda (modifier) (getf (modifier-plist buffer) modifier))
+                      state)))))
 
 (defclass webkit-website-data-manager (webkit:webkit-website-data-manager) ()
   (:metaclass gobject:gobject-class))
+
+(defvar *main-loop* nil)
 
 (defvar gtk-running-p nil
   "Non-nil if the GTK main loop is running.
@@ -176,11 +190,63 @@ As a workaround, we never leave the GTK main loop when running from a REPL.
 
 See https://github.com/atlas-engineer/nyxt/issues/740")
 
+(defvar *gtk-ready-semaphore* (bt:make-semaphore :count 0)
+  "Signaled after the GTK thread has initialized GTK.")
+
 (defmacro within-gtk-thread (&body body)
-  "Protected `gtk:within-gtk-thread'."
-  `(gtk:within-gtk-thread
+  "Protected `webkit:within-gtk-thread'."
+  `(webkit:within-gtk-thread
      (with-protect ("Error on GTK thread: ~a" :condition)
        ,@body)))
+
+(defvar *cloexec-timer-id* nil)
+(defvar *unix-pipe-cloexec-installed-p* nil)
+
+(defun mark-open-fds-cloexec ()
+  "Mark open file descriptors close-on-exec.
+WebKit child processes otherwise inherit Lisp pipes, and a pipe whose write
+end stays open in a child never reaches EOF."
+  (ignore-errors
+    (cffi:foreign-funcall "close_range"
+                          :unsigned-int 3
+                          :unsigned-int 4294967295
+                          :int 4
+                          :int)))
+
+(defun set-fd-cloexec (fd)
+  "Mark FD close-on-exec."
+  (require :sb-posix)
+  (sb-posix:fcntl fd 2 (logior (sb-posix:fcntl fd 1) 1)))
+
+(defun install-cloexec-pipes ()
+  "Create SBCL pipes close-on-exec so a child process cannot keep them open."
+  (unless *unix-pipe-cloexec-installed-p*
+    (setf *unix-pipe-cloexec-installed-p* t)
+    (sb-ext:without-package-locks
+      (let ((original (fdefinition 'sb-unix:unix-pipe)))
+        (setf (fdefinition 'sb-unix:unix-pipe)
+              (lambda ()
+                (multiple-value-bind (read-fd write-fd) (funcall original)
+                  (when (integerp read-fd)
+                    (ignore-errors (set-fd-cloexec read-fd)))
+                  (when (integerp write-fd)
+                    (ignore-errors (set-fd-cloexec write-fd)))
+                  (values read-fd write-fd))))))))
+
+(defun cloexec-timer-callback ()
+  "Mark current file descriptors close-on-exec and keep the timer running."
+  (mark-open-fds-cloexec)
+  t)
+
+(defun start-cloexec-timer ()
+  "Keep marking new file descriptors close-on-exec while GTK is running."
+  (install-cloexec-pipes)
+  (mark-open-fds-cloexec)
+  (unless *cloexec-timer-id*
+    (setf *cloexec-timer-id*
+          (glib:timeout-add 5 #'cloexec-timer-callback))))
+
+(install-cloexec-pipes)
 
 (defmethod ffi-within-renderer-thread (thunk)
   (within-gtk-thread (funcall thunk)))
@@ -242,29 +308,29 @@ the renderer thread, use `defmethod' instead."
                        (with-protect ("Error in FFI method: ~a" :condition)
                          (error value)))))))))))
 
-(-> css-color->gdk-rgba (t) (or null gdk:gdk-rgba))
+(-> css-color->gdk-rgba (t) (or null gdk:rgba))
 (defun css-color->gdk-rgba (color)
-  "Return COLOR as a `gdk:gdk-rgba', or NIL when COLOR cannot be parsed."
+  "Return COLOR as a `gdk:rgba', or NIL when COLOR cannot be parsed."
   (when (and (stringp color) (plusp (length color)))
     (if (string-equal (str:trim color) "transparent")
-        (gdk:make-gdk-rgba :red 0.0d0 :green 0.0d0 :blue 0.0d0 :alpha 0.0d0)
+        (gdk:rgba-new :red 0.0d0 :green 0.0d0 :blue 0.0d0 :alpha 0.0d0)
         (multiple-value-bind (rgb srgb-p) (theme:parse-css-color color)
           (if rgb
-              (gdk:make-gdk-rgba
+              (gdk:rgba-new
                :red (float (cl-colors-ng:rgb-red rgb) 1.0d0)
                :green (float (cl-colors-ng:rgb-green rgb) 1.0d0)
                :blue (float (cl-colors-ng:rgb-blue rgb) 1.0d0)
                :alpha (if srgb-p (float (cl-colors-ng:rgb-alpha rgb) 1.0d0) 1.0d0))
-              (ignore-errors (gdk:gdk-rgba-parse color)))))))
+              (ignore-errors (gdk:rgba-parse color)))))))
 
-(-> canvas-color (t) (or null gdk:gdk-rgba))
+(-> canvas-color (t) (or null gdk:rgba))
 (defun canvas-color (buffer)
   "Return the color shown before BUFFER's document paints.
 A web buffer with `nyxt/mode/style:dark-mode' uses #222222, which is the color
 that mode paints. Overlay buffers start transparent; every other buffer uses the theme background."
   (if (or (auxiliary-buffer-p buffer)
           (panel-buffer-p buffer))
-      (gdk:make-gdk-rgba :red 0.0d0 :green 0.0d0 :blue 0.0d0 :alpha 0.0d0)
+      (gdk:rgba-new :red 0.0d0 :green 0.0d0 :blue 0.0d0 :alpha 0.0d0)
       (when (and *browser* (theme *browser*))
         (css-color->gdk-rgba
          (if (and (web-buffer-p buffer)
@@ -273,31 +339,11 @@ that mode paints. Overlay buffers start transparent; every other buffer uses the
              "#222222"
              (theme:background-color (theme *browser*)))))))
 
-(defun pixbuf-from-octets (octets)
-  "Decode PNG OCTETS into a `gdk-pixbuf:gdk-pixbuf', or NIL."
-  (ignore-errors
-    (let ((loader (gdk-pixbuf:gdk-pixbuf-loader-new)))
-      (unwind-protect
-           (when (gdk-pixbuf:gdk-pixbuf-loader-write loader octets (length octets))
-             (gdk-pixbuf:gdk-pixbuf-loader-close loader)
-             (gdk-pixbuf:gdk-pixbuf-loader-get-pixbuf loader))
-        (ignore-errors (gdk-pixbuf:gdk-pixbuf-loader-close loader))))))
-
 (-> install-window-icon () (values boolean &optional))
 (defun install-window-icon ()
-  "Set Nyxt's icons as the default GTK window icon list."
-  (ignore-errors (gtk:gtk-window-set-default-icon-name "nyxt"))
-  (let ((icons (loop for name in '("nyxt_16x16.png"
-                                   "nyxt_32x32.png"
-                                   "nyxt_128x128.png"
-                                   "nyxt_256x256.png"
-                                   "nyxt_512x512.png")
-                     for png = (gethash name *static-data*)
-                     for pixbuf = (and png (plusp (length png)) (pixbuf-from-octets png))
-                     when pixbuf collect pixbuf)))
-    (when icons
-      (ignore-errors (gtk:gtk-window-set-default-icon-list icons))
-      t)))
+  "Set Nyxt's icon name as the default GTK window icon."
+  (ignore-errors (setf (gtk:window-default-icon-name) "nyxt"))
+  t)
 
 (defvar *exit-lock* (bt:make-lock "nyxt-gtk-exit"))
 (defvar *exit-requested* nil)
@@ -341,34 +387,46 @@ that mode paints. Overlay buffers start transparent; every other buffer uses the
              (call-next-method))
            (main-func ()
              (mask-float-traps)
-             (with-protect ("Error on GTK thread: ~a" :condition)
-               (glib:g-set-prgname "nyxt")
-               (gdk:gdk-set-program-class "Nyxt")
-               (cffi:foreign-funcall "gtk_main" :void))))
+             (let ((ready-p nil))
+               (unwind-protect
+                    (with-protect ("Error on GTK thread: ~a" :condition)
+                      (setf (glib:prgname) "nyxt")
+                      (gtk:init)
+                      (start-cloexec-timer)
+                      (setf webkit2::*gtk-thread* (bt:current-thread)
+                            *main-loop* (glib:main-loop-new nil nil)
+                            ready-p t)
+                      (bt:signal-semaphore *gtk-ready-semaphore*)
+                      (glib:main-loop-run *main-loop*))
+                 (unless ready-p
+                   (bt:signal-semaphore *gtk-ready-semaphore*))))))
     (mask-float-traps)
     (unless nyxt::*run-from-repl-p*
       (install-exit-signals))
-    (if gtk-running-p
-        (within-gtk-thread (start-in-renderer))
-        (progn
-          (setf gtk-running-p t)
-          (within-gtk-thread (start-in-renderer))
-          (let ((main-thread (bt:make-thread #'main-func :name renderer-thread-name)))
-            (unless nyxt::*run-from-repl-p*
-              (bt:join-thread main-thread)
-              (uiop:quit (nyxt:exit-code browser) nil)))))))
+    (let ((main-thread nil))
+      (unless gtk-running-p
+        (setf gtk-running-p t)
+        (setf main-thread (bt:make-thread #'main-func :name renderer-thread-name))
+        (bt:wait-on-semaphore *gtk-ready-semaphore*))
+      (within-gtk-thread (start-in-renderer))
+      (unless nyxt::*run-from-repl-p*
+        (when main-thread
+          (bt:join-thread main-thread))
+        (uiop:quit (nyxt:exit-code browser) nil)))))
 
 (define-ffi-method ffi-kill-browser ((browser gtk-browser))
   (dolist (buffer (alex:hash-table-values (buffers browser)))
     (ignore-errors (ffi-buffer-delete buffer)))
   (unless nyxt::*run-from-repl-p*
-    (gtk:gtk-main-quit)))
+    (when *main-loop*
+      (glib:main-loop-quit *main-loop*))))
 
 (define-ffi-method ffi-clear-cache ((browser gtk-browser))
-  (maphash (lambda (name context)
-             (declare (ignore name))
-             (webkit:webkit-web-context-clear-cache context))
-           (web-contexts browser))
+  (dolist (session (alex:hash-table-values (network-sessions browser)))
+    (let ((manager (webkit:webkit-network-session-get-website-data-manager session)))
+      (webkit:webkit-website-data-manager-clear
+       manager :webkit-website-data-disk-cache 0
+       (cffi:null-pointer) (cffi:null-pointer) (cffi:null-pointer))))
   t)
 
 (define-class gtk-extensions-directory (nyxt-file)
@@ -387,14 +445,19 @@ that mode paints. Overlay buffers start transparent; every other buffer uses the
 (defun make-web-context (&key ephemeral-p)
   "Return a WebKit context.
 EPHEMERAL-P keeps cookies and site data in memory."
-  (let* ((context (make-instance
-                   'webkit:webkit-web-context
-                   :website-data-manager
-                   (if ephemeral-p
-                       (webkit:webkit-website-data-manager-new-ephemeral)
-                       (make-instance 'webkit-website-data-manager))))
-         (cookie-manager (webkit:webkit-web-context-get-cookie-manager context))
+  (let* ((context (webkit:webkit-web-context-new))
+         (session (if ephemeral-p
+                      (webkit:webkit-network-session-new-ephemeral)
+                      (webkit:webkit-network-session-new
+                       (uiop:native-namestring
+                        (ensure-directories-exist
+                         (uiop:xdg-data-home #p"nyxt/webkit/")))
+                       (uiop:native-namestring
+                        (ensure-directories-exist
+                         (uiop:xdg-cache-home #p"nyxt/webkit/"))))))
+         (cookie-manager (webkit:webkit-network-session-get-cookie-manager session))
          (gtk-extensions-path (files:expand (make-instance 'gtk-extensions-directory))))
+    (setf (gethash (if ephemeral-p "nosave" "default") (network-sessions *browser*)) session)
     (webkit:webkit-web-context-set-spell-checking-enabled context t)
     ;; Need to set the initial language list.
     (let ((pointer (cffi:foreign-alloc :string
@@ -413,20 +476,20 @@ EPHEMERAL-P keeps cookies and site data in memory."
                        (nth-value 1 (ensure-directories-exist gtk-extensions-path))
                      (file-error ()))))
       (log:info "GTK extensions directory: ~s" gtk-extensions-path)
-      (gobject:g-signal-connect
-       context "initialize-web-extensions"
+      (gobject:signal-connect
+       context "initialize-web-process-extensions"
        (lambda (context)
-         (with-protect ("Error in \"initialize-web-extensions\" signal thread: ~a" :condition)
+         (with-protect ("Error in \"initialize-web-process-extensions\" signal thread: ~a" :condition)
            ;; The following calls
            ;; `webkit:webkit-web-context-add-path-to-sandbox' for us, so no need
            ;; to add `gtk-extensions-path' to the sandbox manually.
            (webkit:webkit-web-context-set-web-extensions-directory
             context
             (uiop:native-namestring gtk-extensions-path))))))
-    (gobject:g-signal-connect
-     context "download-started"
-     (lambda (context download)
-       (declare (ignore context))
+    (gobject:signal-connect
+     session "download-started"
+     (lambda (session download)
+       (declare (ignore session))
        (with-protect ("Error in \"download-started\" signal thread: ~a" :condition)
          (wrap-download download))))
     (maphash (lambda (scheme-name callbacks)
@@ -444,6 +507,17 @@ EPHEMERAL-P keeps cookies and site data in memory."
        :webkit-cookie-persistent-storage-text))
     (setf (ffi-buffer-cookie-policy cookie-manager) (default-cookie-policy *browser*))
     context))
+
+(defun buffer-network-session (buffer)
+  (gethash (if (nosave-buffer-p buffer) "nosave" "default")
+           (network-sessions *browser*)))
+
+(defun cookie-manager-for-view (view)
+  (webkit:webkit-network-session-get-cookie-manager
+   (webkit:webkit-web-view-get-network-session view)))
+
+(defun network-session-for-view (view)
+  (webkit:webkit-web-view-get-network-session view))
 
 (define-class gtk-request-data ()
   ((gtk-request
@@ -486,7 +560,7 @@ EPHEMERAL-P keeps cookies and site data in memory."
   "Connect SIGNAL to OBJECT with a function FN.
 OBJECT must have the `gtk-object' and `handler-ids' slots.
 See also `connect-signal'."
-  `(let ((handler-id (gobject:g-signal-connect
+  `(let ((handler-id (gobject:signal-connect
                       (gtk-object ,object) ,signal ,fn)))
      (push handler-id (handler-ids ,object))))
 
@@ -497,7 +571,7 @@ OBJECT must have the `gtk-object' and `handler-ids' slots. If
 response.  The BODY is wrapped with `with-protect'."
   (multiple-value-bind (forms declares documentation)
       (alex:parse-body body :documentation t)
-    `(let ((handler-id (gobject:g-signal-connect
+    `(let ((handler-id (gobject:signal-connect
                         (gtk-object ,object) ,signal
                         (lambda (,@args)
                           ,@(sera:unsplice documentation)
@@ -511,6 +585,8 @@ response.  The BODY is wrapped with `with-protect'."
 
 (defun configure-web-view (view &optional background-rgba)
   (when view
+    (setf (gtk:widget-hexpand view) t
+          (gtk:widget-vexpand view) t)
     (when background-rgba
       (webkit:webkit-web-view-set-background-color view background-rgba))
     (let ((settings (webkit:webkit-web-view-get-settings view)))
@@ -549,77 +625,135 @@ response.  The BODY is wrapped with `with-protect'."
               (- (ash 1 31))
               (1- (ash 1 31))))
 
+(defun g-error-code (error)
+  "Return the GError code from ERROR, or 0."
+  (let ((pointer (cond
+                   ((cffi:pointerp error) error)
+                   (error (ignore-errors (gobject:object-pointer error)))
+                   (t nil))))
+    (if (and pointer (not (cffi:null-pointer-p pointer)))
+        (cffi:mem-ref pointer :int 4)
+        0)))
+
 (defun set-widget-margins (widget top left bottom right)
   (when widget
-    (setf (gtk:gtk-widget-margin-top widget) (gint (max 0 (or top 0)))
-          (gtk:gtk-widget-margin-start widget) (gint (max 0 (or left 0)))
-          (gtk:gtk-widget-margin-bottom widget) (gint (max 0 (or bottom 0)))
-          (gtk:gtk-widget-margin-end widget) (gint (max 0 (or right 0))))))
+    (setf (gtk:widget-margin-top widget) (gint (max 0 (or top 0)))
+          (gtk:widget-margin-start widget) (gint (max 0 (or left 0)))
+          (gtk:widget-margin-bottom widget) (gint (max 0 (or bottom 0)))
+          (gtk:widget-margin-end widget) (gint (max 0 (or right 0))))))
 
 (defun set-container-bar-height (container height)
   (when container
     (cond
       ((and (integerp height) (plusp height))
-       (setf (gtk:gtk-widget-height-request container) (gint height))
-       (gtk:gtk-widget-show-all container))
+       (setf (gtk:widget-height-request container) (gint height)
+             (gtk:widget-visible container) t))
       (t
-       (setf (gtk:gtk-widget-height-request container) 0)
-       (gtk:gtk-widget-hide container))))
+       (setf (gtk:widget-height-request container) 0
+             (gtk:widget-visible container) nil))))
   height)
 
+(defun bottom-chrome-height (window)
+  "Return the height of WINDOW's prompt, status, and message bars."
+  (+ (container-bar-height (slot-value window 'prompt-buffer-container))
+     (container-bar-height (slot-value window 'status-container))
+     (container-bar-height (slot-value window 'message-container))))
+
+(defun update-panel-container-bottoms (window)
+  "Stop WINDOW's side panels above the prompt, status, and message bars."
+  (let ((bottom (bottom-chrome-height window)))
+    (dolist (container (list (slot-value window 'left-panel-container)
+                             (slot-value window 'right-panel-container)))
+      (when container
+        (setf (gtk:widget-margin-bottom container) (gint bottom))))))
+
+(defun clip-page-container (window radius)
+  "Round and clip WINDOW's main page container to RADIUS."
+  (when-let ((container (slot-value window 'main-buffer-container)))
+    (setf (gtk:widget-overflow container) (if (plusp radius) :hidden :visible))
+    (apply-widget-css container
+                      (if (plusp radius)
+                          (format nil "border-radius: ~dpx; overflow: hidden;" radius)
+                          "border-radius: 0;"))))
+
 (defun container-bar-height (container)
-  (if (and container (gtk:gtk-widget-visible container))
-      (max 0 (gtk:gtk-widget-height-request container))
+  (if (and container (gtk:widget-visible container))
+      (max 0 (gtk:widget-height-request container))
       0))
 
 (defun detach-widget (widget)
   (when widget
-    (when-let ((parent (gtk:gtk-widget-parent widget)))
-      (gtk:gtk-container-remove parent widget))))
+    (when (gtk:widget-get-parent widget)
+      (gtk:widget-unparent widget))))
+
+(defun attach-view-input (widget sender-fn)
+  "Route GTK4 key, pointer, scroll, and focus events on WIDGET to SENDER-FN."
+  (let ((keys (gtk:event-controller-key-new))
+        (click (gtk:gesture-click-new))
+        (scroll (gtk:event-controller-scroll-new '(:both-axes)))
+        (focus (gtk:event-controller-focus-new)))
+    (setf (gtk:event-controller-propagation-phase keys) :capture
+          (gtk:event-controller-propagation-phase click) :capture
+          (gtk:event-controller-propagation-phase scroll) :capture
+          (gtk:gesture-single-button click) 0)
+    (gtk:widget-add-controller widget keys)
+    (gtk:widget-add-controller widget click)
+    (gtk:widget-add-controller widget scroll)
+    (gtk:widget-add-controller widget focus)
+    (gobject:signal-connect
+     keys "key-pressed"
+     (lambda (controller keyval keycode state)
+       (declare (ignore controller))
+       (with-protect ("Error in signal on renderer thread: ~a" :condition)
+         (if-let ((sender (funcall sender-fn)))
+           (on-signal-key-press-event sender keyval keycode state)
+           nil))))
+    (gobject:signal-connect
+     click "pressed"
+     (lambda (gesture n x y)
+       (declare (ignore n x y))
+       (with-protect ("Error in signal on renderer thread: ~a" :condition)
+         (when-let ((sender (funcall sender-fn)))
+           (on-signal-button-press-event
+            sender
+            (gtk:gesture-single-current-button gesture)
+            (gtk:event-controller-current-event-state gesture))))
+       nil))
+    (gobject:signal-connect
+     scroll "scroll"
+     (lambda (controller dx dy)
+       (with-protect ("Error in signal on renderer thread: ~a" :condition)
+         (when-let ((sender (funcall sender-fn)))
+           (on-signal-scroll-event
+            sender dx dy
+            (gtk:event-controller-current-event-state controller))))))
+    (gobject:signal-connect
+     focus "enter"
+     (lambda (controller)
+       (declare (ignore controller))
+       (with-protect ("Error in signal on renderer thread: ~a" :condition)
+         (when-let ((sender (funcall sender-fn)))
+           (on-signal-focus sender)))
+       nil))
+    widget))
 
 (defun ensure-prompt-view-listeners (window)
   (with-slots (prompt-buffer-view prompt-view-handler-ids) window
     (when (and prompt-buffer-view (null prompt-view-handler-ids))
-      (flet ((connect-prompt (signal fn)
-               (push (gobject:g-signal-connect prompt-buffer-view signal fn)
-                     prompt-view-handler-ids)))
-        (connect-prompt
-         "focus-in-event"
-         (lambda (widget event)
-           (declare (ignore widget event))
-           (with-protect ("Error in signal on renderer thread: ~a" :condition)
-             (when-let ((prompt (first (nyxt::active-prompt-buffers window))))
-               (on-signal-focus prompt)))
-           nil))
-        (connect-prompt
-         "key_press_event"
-         (lambda (widget event)
-           (declare (ignore widget))
-           (with-protect ("Error in signal on renderer thread: ~a" :condition)
-             (when-let ((prompt (first (nyxt::active-prompt-buffers window))))
-               (on-signal-key-press-event prompt event)))))
-        (connect-prompt
-         "button-press-event"
-         (lambda (widget event)
-           (declare (ignore widget))
-           (with-protect ("Error in signal on renderer thread: ~a" :condition)
-             (when-let ((prompt (first (nyxt::active-prompt-buffers window))))
-               (on-signal-button-press-event prompt event)))))
-        (connect-prompt
-         "scroll-event"
-         (lambda (widget event)
-           (declare (ignore widget))
-           (with-protect ("Error in signal on renderer thread: ~a" :condition)
-             (when-let ((prompt (first (nyxt::active-prompt-buffers window))))
-               (on-signal-scroll-event prompt event)))))
-        (connect-prompt
-         "context-menu"
-         (lambda (web-view context-menu event hit-test-result)
-           (declare (ignore web-view event hit-test-result))
-           (with-protect ("Error in signal on renderer thread: ~a" :condition)
-             (restrict-auxiliary-context-menu context-menu))
-           nil))
-        (connect-prompt "decide-policy" #'auxiliary-decide-policy)))
+      (attach-view-input
+       prompt-buffer-view
+       (lambda () (first (nyxt::active-prompt-buffers window))))
+      (push (gobject:signal-connect
+             prompt-buffer-view "context-menu"
+             (lambda (web-view context-menu hit-test-result)
+               (declare (ignore web-view hit-test-result))
+               (with-protect ("Error in signal on renderer thread: ~a" :condition)
+                 (restrict-auxiliary-context-menu context-menu))
+               nil))
+            prompt-view-handler-ids)
+      (push (gobject:signal-connect prompt-buffer-view "decide-policy"
+                                    #'auxiliary-decide-policy)
+            prompt-view-handler-ids))
     prompt-buffer-view))
 
 (defun warm-prompt-view (window)
@@ -667,94 +801,78 @@ response.  The BODY is wrapped with `with-protect'."
                key-string-buffer)
       window
     (unless gtk-object
-      (setf gtk-object (make-instance 'gtk:gtk-window
-                                      :type :toplevel
+      (setf gtk-object (make-instance 'gtk:window
                                       :default-width 1600
                                       :default-height 1200)
-            root-box-layout (make-instance 'gtk:gtk-overlay)
-            horizontal-box-layout (make-instance 'gtk:gtk-box
+            root-box-layout (make-instance 'gtk:overlay)
+            horizontal-box-layout (make-instance 'gtk:box
                                                  :orientation :vertical
                                                  :halign :fill
                                                  :valign :end)
-            left-panel-container (make-instance 'gtk:gtk-box
+            left-panel-container (make-instance 'gtk:box
                                                 :orientation :horizontal
                                                 :halign :start
                                                 :valign :fill)
-            main-buffer-container (make-instance 'gtk:gtk-box
+            main-buffer-container (make-instance 'gtk:box
                                                  :orientation :vertical
                                                  :hexpand t
                                                  :vexpand t)
-            right-panel-container (make-instance 'gtk:gtk-box
+            right-panel-container (make-instance 'gtk:box
                                                  :orientation :horizontal
                                                  :halign :end
                                                  :valign :fill)
-            prompt-buffer-container (make-instance 'gtk:gtk-box
+            prompt-buffer-container (make-instance 'gtk:box
                                                    :orientation :vertical)
-            message-container (make-instance 'gtk:gtk-box
+            message-container (make-instance 'gtk:box
                                              :orientation :vertical)
-            status-container (make-instance 'gtk:gtk-box
+            status-container (make-instance 'gtk:box
                                             :orientation :vertical)
-            key-string-buffer (make-instance 'gtk:gtk-entry))
-      (gtk:gtk-container-add root-box-layout main-buffer-container)
-      (gtk:gtk-overlay-add-overlay root-box-layout left-panel-container)
-      (gtk:gtk-overlay-add-overlay root-box-layout right-panel-container)
-      (gtk:gtk-box-pack-end horizontal-box-layout
-                            message-container
-                            :expand nil)
-      (gtk:gtk-box-pack-start message-container
-                              (gtk-object message-buffer)
-                              :expand t :fill t)
-      (gtk:gtk-box-pack-end horizontal-box-layout
-                            status-container
-                            :expand nil)
-      (gtk:gtk-box-pack-start status-container
-                              (gtk-object status-buffer)
-                              :expand t :fill t)
+            key-string-buffer (make-instance 'gtk:entry))
+      (setf (gtk:overlay-child root-box-layout) main-buffer-container)
+      (gtk:overlay-add-overlay root-box-layout left-panel-container)
+      (gtk:overlay-add-overlay root-box-layout right-panel-container)
+      (gtk:box-append horizontal-box-layout prompt-buffer-container)
+      (gtk:box-append horizontal-box-layout status-container)
+      (gtk:box-append horizontal-box-layout message-container)
+      (gtk:box-append message-container (gtk-object message-buffer))
+      (gtk:box-append status-container (gtk-object status-buffer))
       (setf prompt-buffer-view
             (configure-web-view
              (make-instance 'webkit:webkit-web-view
-                            :web-context (get-web-context *browser* "default"))
-             (gdk:make-gdk-rgba :red 0.0d0 :green 0.0d0 :blue 0.0d0 :alpha 0.0d0)))
-      (gtk:gtk-box-pack-end horizontal-box-layout
-                            prompt-buffer-container
-                            :expand nil)
-      (gtk:gtk-box-pack-start prompt-buffer-container
-                              prompt-buffer-view
-                              :expand t :fill t)
-      (gtk:gtk-overlay-add-overlay root-box-layout horizontal-box-layout)
-      (gtk:gtk-container-add gtk-object root-box-layout)
+                            :web-context (get-web-context *browser* "default")
+                            :network-session (gethash "default" (network-sessions *browser*)))
+             (gdk:rgba-new :red 0.0d0 :green 0.0d0 :blue 0.0d0 :alpha 0.0d0)))
+      (gtk:box-append prompt-buffer-container prompt-buffer-view)
+      (gtk:overlay-add-overlay root-box-layout horizontal-box-layout)
+      (setf (gtk:window-child gtk-object) root-box-layout)
       (ensure-prompt-view-listeners window)
-      (connect-signal window "delete-event" nil (widget event)
-        (declare (ignore widget event))
+      (connect-signal window "close-request" nil (widget)
+        (declare (ignore widget))
         (run-thread "window-close"
           (ffi-window-delete window))
         t)
       (connect-signal window "destroy" nil (widget)
         (declare (ignore widget))
         (on-signal-destroy window))
-      (connect-signal window "window-state-event" nil (widget event)
-        (declare (ignore widget))
-        (let ((fullscreen-p)
-              (maximized-p))
-          (dolist (state (gdk:gdk-event-window-state-new-window-state event))
-            (case state
-              (:fullscreen
-               (setq fullscreen-p t)
-               (ffi-window-fullscreen window :user-event-p nil))
-              (:maximized
-               (setq maximized-p t)
-               (ffi-window-maximize window :user-event-p nil))))
-          (unless fullscreen-p (ffi-window-unfullscreen window :user-event-p nil))
-          (unless maximized-p (ffi-window-unmaximize window :user-event-p nil)))
-        nil)
-      (gtk:gtk-widget-show-all gtk-object)
-      (when-let ((rgba (canvas-color *browser*)))
-        (gtk:gtk-widget-override-background-color gtk-object :normal rgba))
+      (gobject:signal-connect gtk-object "notify::fullscreened"
+                              (lambda (widget pspec)
+                                (declare (ignore widget pspec))
+                                (if (gtk:window-fullscreened gtk-object)
+                                    (ffi-window-fullscreen window :user-event-p nil)
+                                    (ffi-window-unfullscreen window :user-event-p nil))))
+      (gobject:signal-connect gtk-object "notify::maximized"
+                              (lambda (widget pspec)
+                                (declare (ignore widget pspec))
+                                (if (gtk:window-maximized gtk-object)
+                                    (ffi-window-maximize window :user-event-p nil)
+                                    (ffi-window-unmaximize window :user-event-p nil))))
+      (gtk:window-present gtk-object)
       (set-widget-margins (gtk-object status-buffer) 12 12 5 12)
       (set-widget-margins prompt-buffer-view 12 12 0 12)
       (set-container-bar-height message-container (height message-buffer))
       (set-container-bar-height status-container (height status-buffer))
       (set-container-bar-height prompt-buffer-container 0)
+      (update-panel-container-bottoms window)
       (setf (slot-value window 'status-initialized-p) t)
       (nyxt::print-status status-buffer)
       (ffi-print-message message-buffer "Ready.")
@@ -787,26 +905,26 @@ response.  The BODY is wrapped with `with-protect'."
       (setf (nyxt::active-prompt-buffers window) '())
       (when prompt-buffer-view
         (dolist (id prompt-view-handler-ids)
-          (ignore-errors (gobject:g-signal-handler-disconnect prompt-buffer-view id)))
+          (ignore-errors (gobject:signal-handler-disconnect prompt-buffer-view id)))
         (setf prompt-view-handler-ids nil))
       (dolist (aux (list status-buffer message-buffer))
         (when (and aux (gtk-object aux))
           (dolist (id (handler-ids aux))
-            (ignore-errors (gobject:g-signal-handler-disconnect (gtk-object aux) id)))
+            (ignore-errors (gobject:signal-handler-disconnect (gtk-object aux) id)))
           (setf (handler-ids aux) nil
                 (gtk-object aux) nil)))
       (dolist (id handler-ids)
-        (ignore-errors (gobject:g-signal-handler-disconnect gtk-object id)))
+        (ignore-errors (gobject:signal-handler-disconnect gtk-object id)))
       (setf handler-ids nil)
-      (gtk:gtk-widget-destroy gtk-object)
+      (gtk:window-destroy gtk-object)
       (setf gtk-object nil
             prompt-buffer-view nil))))
 
 (define-ffi-method ffi-window-fullscreen ((window gtk-window) &key &allow-other-keys)
-  (gtk:gtk-window-fullscreen (gtk-object window)))
+  (gtk:window-fullscreen (gtk-object window)))
 
 (define-ffi-method ffi-window-unfullscreen ((window gtk-window) &key &allow-other-keys)
-  (gtk:gtk-window-unfullscreen (gtk-object window))
+  (gtk:window-unfullscreen (gtk-object window))
   (when-let ((buffer (and (page-fullscreen-p window) (buffer window))))
     (ffi-buffer-evaluate-javascript-async
      buffer
@@ -815,10 +933,10 @@ response.  The BODY is wrapped with `with-protect'."
          (ps:chain document (exit-fullscreen)))))))
 
 (define-ffi-method ffi-window-maximize ((window gtk-window) &key &allow-other-keys)
-  (gtk:gtk-window-maximize (gtk-object window)))
+  (gtk:window-maximize (gtk-object window)))
 
 (define-ffi-method ffi-window-unmaximize ((window gtk-window) &key &allow-other-keys)
-  (gtk:gtk-window-unmaximize (gtk-object window)))
+  (gtk:window-unmaximize (gtk-object window)))
 
 (defun derive-key-string (keyval character)
   "Return string representation of a keyval.
@@ -854,36 +972,27 @@ Return nil when key must be discarded, e.g. for modifiers."
         (str:replace-all "_" "" (string-downcase result))
         result)))
 
-(defmethod printable-p ((window gtk-window) event)
-  "Return the printable value of EVENT."
-  ;; Generate the result of the current keypress into the dummy
-  ;; key-string-buffer (a GtkEntry that's never shown on screen) so that we
-  ;; can collect the printed representation of composed keypress, such as dead
-  ;; keys.
-  (with-slots (key-string-buffer) window
-    (when key-string-buffer
-      (gtk:gtk-entry-im-context-filter-keypress key-string-buffer event)
-      (when (<= 1 (gtk:gtk-entry-text-length key-string-buffer))
-        (prog1
-            (match (gtk:gtk-entry-text key-string-buffer)
-              ;; Special cases: these characters are not supported as is for keyspecs.
-              (" " "space")
-              ("-" "hyphen")
-              (character character))
-          (setf (gtk:gtk-entry-text key-string-buffer) ""))))))
+(defmethod printable-p ((window gtk-window) keyval)
+  "Return the printable value of KEYVAL."
+  (declare (ignore window))
+  (let ((code (gdk:keyval-to-unicode keyval)))
+    (when (and (integerp code) (>= code 32) (/= code 127))
+      (match (string (code-char code))
+        (" " "space")
+        ("-" "hyphen")
+        (character character)))))
 
-(define-ffi-method on-signal-key-press-event ((sender gtk-buffer) event)
-  (let* ((keycode (gdk:gdk-event-key-hardware-keycode event))
-         (keyval (gdk:gdk-event-key-keyval event))
-         (keyval-name (gdk:gdk-keyval-name keyval))
-         (character (gdk:gdk-keyval-to-unicode keyval))
+(define-ffi-method on-signal-key-press-event ((sender gtk-buffer) keyval keycode state)
+  (let* ((keyval-name (gdk:keyval-name keyval))
+         (character (let ((code (gdk:keyval-to-unicode keyval)))
+                      (when (and (integerp code) (plusp code))
+                        (code-char code))))
          (target-window (or (window sender) (current-window)))
-         (printable-value (when target-window (printable-p target-window event)))
+         (printable-value (when target-window (printable-p target-window keyval)))
          (key-string (or printable-value
                          (derive-key-string keyval-name character)))
-         (modifiers (input-modifier-translator sender (gdk:gdk-event-key-state event))))
+         (modifiers (input-modifier-translator sender state)))
     (log:debug sender key-string keycode character keyval-name modifiers)
-    ;; Do not forward modifier-only presses to the renderer.
     (if key-string
         (flet ((key ()
                  (keymaps:make-key :code keycode
@@ -891,37 +1000,32 @@ Return nil when key must be discarded, e.g. for modifiers."
                                               key-string)
                                    :modifiers modifiers
                                    :status :pressed)))
-          (dispatch-key-press sender event (key)))
+          (dispatch-key-press sender nil (key)))
         t)))
 
-(define-ffi-method on-signal-button-press-event ((sender gtk-buffer) event)
-  (let ((key-string (format nil "button~s" (gdk:gdk-event-button-button event)))
-        (modifiers (input-modifier-translator sender (gdk:gdk-event-button-state event))))
+(define-ffi-method on-signal-button-press-event ((sender gtk-buffer) button state)
+  (let ((key-string (format nil "button~s" button))
+        (modifiers (input-modifier-translator sender state)))
     (flet ((key ()
              (keymaps:make-key :value key-string
                                :modifiers modifiers
                                :status :pressed)))
       (when key-string
-        (dispatch-pointer-press sender event (key))))))
+        (dispatch-pointer-press sender nil (key))))))
 
-(define-ffi-method on-signal-scroll-event ((sender gtk-buffer) event)
-  (let* ((button (match (gdk:gdk-event-scroll-direction event)
-                   (:up 4)
-                   (:down 5)
-                   (:left 6)
-                   (:right 7)
-                   (:smooth (cond ((>= 0 (gdk:gdk-event-scroll-delta-y event)) 4)
-                                  ((< 0 (gdk:gdk-event-scroll-delta-y event)) 5)
-                                  ((>= 0 (gdk:gdk-event-scroll-delta-x event)) 6)
-                                  ((< 0 (gdk:gdk-event-scroll-delta-x event)) 7)))))
-         (key-string (format nil "button~s" button))
-         (modifiers (input-modifier-translator sender (gdk:gdk-event-scroll-state event))))
+(define-ffi-method on-signal-scroll-event ((sender gtk-buffer) dx dy state)
+  (let* ((button (cond ((minusp dy) 4)
+                       ((plusp dy) 5)
+                       ((minusp dx) 6)
+                       ((plusp dx) 7)))
+         (key-string (when button (format nil "button~s" button)))
+         (modifiers (input-modifier-translator sender state)))
     (when key-string
       (alex:appendf (key-stack sender)
                     (list (keymaps:make-key :value key-string
                                             :modifiers modifiers
                                             :status :pressed)))
-      (dispatch-input-event event sender))))
+      (dispatch-input-event nil sender))))
 
 (define-class gtk-scheme ()
   ((web-context
@@ -1110,7 +1214,7 @@ non-null pointer."
   (let ((pointer (foreign-string-list languages)))
     (unwind-protect
          (webkit:webkit-web-context-set-spell-checking-languages
-          (webkit:webkit-web-view-web-context (gtk-object buffer))
+          (webkit:webkit-web-view-get-context (gtk-object buffer))
           pointer)
       (unless (cffi:null-pointer-p pointer)
         (cffi:foreign-free pointer)))))
@@ -1173,10 +1277,14 @@ non-null pointer."
     (match policy-decision-type-response
       (:webkit-policy-decision-type-navigation-action
        (setf navigation-type
-             (webkit:webkit-navigation-policy-decision-navigation-type response-policy-decision)))
+             (webkit:webkit-navigation-action-get-navigation-type
+              (webkit:webkit-navigation-policy-decision-get-navigation-action
+               response-policy-decision))))
       (:webkit-policy-decision-type-new-window-action
        (setf navigation-type
-             (webkit:webkit-navigation-policy-decision-navigation-type response-policy-decision))
+             (webkit:webkit-navigation-action-get-navigation-type
+              (webkit:webkit-navigation-policy-decision-get-navigation-action
+               response-policy-decision)))
        (setf is-new-window t))
       (:webkit-policy-decision-type-response
        (setf request
@@ -1319,6 +1427,19 @@ non-null pointer."
                 (not (nyxt::dead-buffer-p ,buffer)))
        ,@body)))
 
+(defvar *load-status-lock* (bt:make-lock "gtk load status"))
+(defvar *load-status-generations* (make-hash-table :test 'eq))
+
+(defun next-load-status-generation (buffer)
+  "Advance BUFFER's load-status generation and return the new value."
+  (bt:with-lock-held (*load-status-lock*)
+    (incf (gethash buffer *load-status-generations* 0))))
+
+(defun load-status-generation (buffer)
+  "Return BUFFER's current load-status generation."
+  (bt:with-lock-held (*load-status-lock*)
+    (gethash buffer *load-status-generations* 0)))
+
 ;; See https://webkitgtk.org/reference/webkit2gtk/stable/WebKitWebView.html#WebKitLoadEvent
 (defmethod on-signal-load-changed ((buffer gtk-buffer) load-event)
   ;; `url' can be nil if buffer didn't have any URL associated
@@ -1330,11 +1451,13 @@ non-null pointer."
                     (url buffer)
                     parsed)))
       (cond ((eq load-event :webkit-load-started)
-             (setf (nyxt::status buffer) :loading)
-             (run-buffer-thread "load-started" buffer
-               (on-signal-load-started buffer url)
-               (unless (internal-url-p url)
-                 (echo "Loading ~s." (render-url url)))))
+             (let ((generation (next-load-status-generation buffer)))
+               (run-buffer-thread "load-started" buffer
+                 (when (= generation (load-status-generation buffer))
+                   (setf (nyxt::status buffer) :loading))
+                 (on-signal-load-started buffer url)
+                 (unless (internal-url-p url)
+                   (echo "Loading ~s." (render-url url))))))
             ((eq load-event :webkit-load-redirected)
              (run-buffer-thread "load-redirected" buffer
                (setf (url buffer) url)
@@ -1345,16 +1468,18 @@ non-null pointer."
                (on-signal-load-committed buffer url)))
             ((eq load-event :webkit-load-finished)
              (setf (provisional-load-p buffer) nil)
-             (unless (eq (slot-value buffer 'nyxt::status) :failed)
-               (setf (nyxt::status buffer) :finished))
-             (let ((load (nyxt::snapshot-load buffer))
+             (let ((generation (next-load-status-generation buffer))
                    (page-title (ffi-buffer-title buffer)))
                (run-buffer-thread "load-finished" buffer
-                 (unless (or (nyxt::load-failed-p buffer) (url-empty-p url))
-                   (setf (url buffer) url))
-                 (nyxt::dispatch-buffer-load-finished buffer url page-title load)
-                 (unless (internal-url-p url)
-                   (echo "Finished loading ~s." (render-url url))))))))))
+                 (when (= generation (load-status-generation buffer))
+                   (unless (eq (slot-value buffer 'nyxt::status) :failed)
+                     (setf (nyxt::status buffer) :finished))
+                   (let ((load (nyxt::snapshot-load buffer)))
+                     (unless (or (nyxt::load-failed-p buffer) (url-empty-p url))
+                       (setf (url buffer) url))
+                     (nyxt::dispatch-buffer-load-finished buffer url page-title load)
+                     (unless (internal-url-p url)
+                       (echo "Finished loading ~s." (render-url url))))))))))))
 
 (define-ffi-method on-signal-mouse-target-changed ((buffer gtk-buffer)
                                                    hit-test-result
@@ -1375,22 +1500,22 @@ non-null pointer."
 (define-ffi-method ffi-window-to-foreground ((window gtk-window))
   "Show window in foreground."
   (when (slot-value window 'gtk-object)
-    (gtk:gtk-window-present (slot-value window 'gtk-object)))
+    (gtk:window-present (slot-value window 'gtk-object)))
   (call-next-method))
 
 (define-ffi-method ffi-window-title ((window gtk-window))
   (if (slot-value window 'gtk-object)
-      (or (gtk:gtk-window-title (slot-value window 'gtk-object)) "")
+      (or (gtk:window-title (slot-value window 'gtk-object)) "")
       ""))
 (define-ffi-method (setf ffi-window-title) (title (window gtk-window))
   (when (slot-value window 'gtk-object)
-    (setf (gtk:gtk-window-title (slot-value window 'gtk-object)) title)))
+    (setf (gtk:window-title (slot-value window 'gtk-object)) title)))
 
 (define-ffi-method ffi-window-active ((browser gtk-browser))
   "Return the focused window."
   (or (find-if (lambda (win)
                  (and (slot-value win 'gtk-object)
-                      (gtk:gtk-window-is-active (slot-value win 'gtk-object))))
+                      (gtk:window-is-active (slot-value win 'gtk-object))))
                (window-list))
       (call-next-method)))
 
@@ -1400,25 +1525,25 @@ non-null pointer."
                   (:right (slot-value window 'right-panel-container))))
         (widget (gtk-object buffer)))
     (when (and target widget)
-      (let ((parent (gtk:gtk-widget-parent widget)))
+      (let ((parent (gtk:widget-get-parent widget)))
         (unless (eq parent target)
           (when parent
-            (gtk:gtk-container-remove parent widget))
-          (gtk:gtk-box-pack-start target widget :expand nil :fill t)))
-      (setf (gtk:gtk-widget-width-request widget)
+            (gtk:widget-unparent widget))
+          (gtk:box-append target widget)))
+      (setf (gtk:widget-width-request widget)
             (gint (max 0 (- (or width 0)
-                            (gtk:gtk-widget-margin-start widget)
-                            (gtk:gtk-widget-margin-end widget))))
-            (gtk:gtk-widget-height-request widget) -1)
-      (gtk:gtk-widget-show target)
-      (gtk:gtk-widget-show widget)))
+                            (gtk:widget-margin-start widget)
+                            (gtk:widget-margin-end widget))))
+            (gtk:widget-height-request widget) -1)
+      (setf (gtk:widget-visible target) t
+            (gtk:widget-visible widget) t)))
   buffer)
 
 (define-ffi-method ffi-remove-panel-buffer ((window gtk-window) (buffer gtk-buffer))
   (declare (ignore window))
   (when-let ((widget (gtk-object buffer)))
     (detach-widget widget)
-    (gtk:gtk-widget-hide widget))
+    (setf (gtk:widget-visible widget) nil))
   buffer)
 
 (define-ffi-method ffi-window-set-buffer ((window gtk-window) (buffer gtk-buffer) &key (focus t))
@@ -1428,10 +1553,10 @@ non-null pointer."
       (detach-widget buried-buffer)))
   (when-let ((widget (gtk-object buffer)))
     (let ((container (slot-value window 'main-buffer-container)))
-      (unless (eq (gtk:gtk-widget-parent widget) container)
+      (unless (eq (gtk:widget-get-parent widget) container)
         (detach-widget widget)
-        (gtk:gtk-box-pack-start container widget :expand t :fill t)))
-    (gtk:gtk-widget-show widget))
+        (gtk:box-append container widget)))
+    (setf (gtk:widget-visible widget) t))
   (unless (slot-value window 'status-initialized-p)
     (setf (slot-value window 'status-initialized-p) t)
     (nyxt::print-status (status-buffer window))
@@ -1446,25 +1571,26 @@ non-null pointer."
     0))
 (define-ffi-method (setf ffi-height) ((height integer) (buffer prompt-buffer))
   (when-let ((window (window buffer)))
-    (set-container-bar-height (slot-value window 'prompt-buffer-container) height)))
+    (set-container-bar-height (slot-value window 'prompt-buffer-container) height)
+    (update-panel-container-bottoms window)))
 
 (define-ffi-method ffi-focus-buffer ((buffer prompt-buffer))
   (when-let ((view (or (gtk-object buffer)
                        (and (window buffer)
                             (slot-value (window buffer) 'prompt-buffer-view)))))
-    (gtk:gtk-widget-grab-focus view))
+    (gtk:widget-grab-focus view))
   buffer)
 
 (define-ffi-method ffi-focused-p ((buffer prompt-buffer))
   (when-let ((view (or (gtk-object buffer)
                        (and (window buffer)
                             (slot-value (window buffer) 'prompt-buffer-view)))))
-    (gtk:gtk-widget-is-focus view)))
+    (gtk:widget-is-focus view)))
 
 (define-ffi-method ffi-focus-buffer ((buffer gtk-buffer))
   "Focus BUFFER in WINDOW."
   (when-let ((view (gtk-object buffer)))
-    (gtk:gtk-widget-grab-focus view))
+    (gtk:widget-grab-focus view))
   buffer)
 
 (define-ffi-method ffi-height ((buffer status-buffer))
@@ -1473,7 +1599,8 @@ non-null pointer."
     0))
 (define-ffi-method (setf ffi-height) ((height integer) (buffer status-buffer))
   (when-let ((window (window buffer)))
-    (set-container-bar-height (slot-value window 'status-container) height)))
+    (set-container-bar-height (slot-value window 'status-container) height)
+    (update-panel-container-bottoms window)))
 
 (define-ffi-method ffi-height ((buffer message-buffer))
   (if-let ((window (window buffer)))
@@ -1481,75 +1608,82 @@ non-null pointer."
     0))
 (define-ffi-method (setf ffi-height) ((height integer) (buffer message-buffer))
   (when-let ((window (window buffer)))
-    (set-container-bar-height (slot-value window 'message-container) height)))
+    (set-container-bar-height (slot-value window 'message-container) height)
+    (update-panel-container-bottoms window)))
 
-(defun get-bounds (object)
-  (when-let ((widget (slot-value object 'gtk-object)))
-    (gtk:gtk-widget-get-allocation widget)))
+(defun widget-size (widget)
+  (when widget
+    (let ((width (gtk:widget-width widget))
+          (height (gtk:widget-height widget)))
+      (if (and (plusp width) (plusp height))
+          (values width height)
+          (values (max 0 (gtk:widget-width-request widget))
+                  (max 0 (gtk:widget-height-request widget)))))))
+
+(defun window-size (win)
+  (multiple-value-bind (width height) (widget-size win)
+    (if (and (plusp width) (plusp height))
+        (values width height)
+        (gtk:window-default-size win))))
 
 (defun widget-window-origin (widget toplevel)
   "Return WIDGET's position in TOPLEVEL, in pixels."
-  (let ((x 0)
-        (y 0)
-        (current widget))
-    (loop while (and current (not (eq current toplevel)))
-          for allocation = (gtk:gtk-widget-get-allocation current)
-          do (incf x (gdk:gdk-rectangle-x allocation))
-             (incf y (gdk:gdk-rectangle-y allocation))
-             (setf current (gtk:gtk-widget-parent current)))
-    (values x y)))
+  (if (and widget toplevel)
+      (graphene:with-rect (bounds)
+        (if (gtk:widget-compute-bounds widget toplevel bounds)
+            (values (round (graphene:rect-x bounds))
+                    (round (graphene:rect-y bounds)))
+            (values 0 0)))
+      (values 0 0)))
 
 (define-ffi-method ffi-buffer-geometry ((buffer gtk-buffer))
   (when-let ((widget (gtk-object buffer)))
-    (let ((allocation (gtk:gtk-widget-get-allocation widget))
-          (toplevel (when (window buffer)
-                      (slot-value (window buffer) 'gtk-object))))
-      (multiple-value-bind (x y) (widget-window-origin widget toplevel)
-        (list x y
-              (gdk:gdk-rectangle-width allocation)
-              (gdk:gdk-rectangle-height allocation))))))
+    (multiple-value-bind (width height) (widget-size widget)
+      (multiple-value-bind (x y)
+          (widget-window-origin widget
+                                (when (window buffer)
+                                  (slot-value (window buffer) 'gtk-object)))
+        (list x y width height)))))
 
 (define-ffi-method ffi-height ((buffer gtk-buffer))
-  (if-let ((bounds (get-bounds buffer)))
-    (gdk:gdk-rectangle-height bounds)
+  (if-let ((widget (gtk-object buffer)))
+    (nth-value 1 (widget-size widget))
     0))
 (define-ffi-method (setf ffi-height) ((height integer) (buffer gtk-buffer))
   (when-let ((widget (gtk-object buffer)))
-    (setf (gtk:gtk-widget-height-request widget) (gint height)))
+    (setf (gtk:widget-height-request widget) (gint height)))
   height)
 (define-ffi-method ffi-width ((buffer gtk-buffer))
-  (if-let ((bounds (get-bounds buffer)))
-    (gdk:gdk-rectangle-width bounds)
+  (if-let ((widget (gtk-object buffer)))
+    (widget-size widget)
     0))
 (define-ffi-method (setf ffi-width) ((width integer) (buffer gtk-buffer))
   (when-let ((widget (gtk-object buffer)))
-    (setf (gtk:gtk-widget-width-request widget) (gint width)))
+    (setf (gtk:widget-width-request widget) (gint width)))
   width)
 
 (define-ffi-method ffi-height ((window gtk-window))
   (if-let ((win (slot-value window 'gtk-object)))
-    (or (nth-value 1 (gtk:gtk-window-get-size win)) 0)
+    (or (nth-value 1 (window-size win)) 0)
     0))
 (define-ffi-method (setf ffi-height) ((height integer) (window gtk-window))
   (when-let ((win (slot-value window 'gtk-object)))
-    (let ((width (or (gtk:gtk-window-get-size win) 1600)))
-      (gtk:gtk-window-resize win (gint width) (max 1 (gint height)))))
+    (setf (gtk:window-default-height win) (max 1 (gint height))))
   height)
 (define-ffi-method ffi-width ((window gtk-window))
   (if-let ((win (slot-value window 'gtk-object)))
-    (or (gtk:gtk-window-get-size win) 0)
+    (or (window-size win) 0)
     0))
 (define-ffi-method (setf ffi-width) ((width integer) (window gtk-window))
   (when-let ((win (slot-value window 'gtk-object)))
-    (let ((height (or (nth-value 1 (gtk:gtk-window-get-size win)) 1200)))
-      (gtk:gtk-window-resize win (max 1 (gint width)) (gint height))))
+    (setf (gtk:window-default-width win) (max 1 (gint width))))
   width)
 
 (defun process-file-chooser-request (web-view file-chooser-request)
   (declare (ignore web-view))
   (with-protect ("Failed to process file chooser request: ~a" :condition)
     (when (native-dialogs *browser*)
-      (gobject:g-object-ref (gobject:pointer file-chooser-request))
+      (gobject:object-ref (gobject:object-pointer file-chooser-request))
       (run-thread "file chooser"
                   (let* ((multiple (webkit:webkit-file-chooser-request-select-multiple
                                     file-chooser-request))
@@ -1586,7 +1720,7 @@ non-null pointer."
   (with-protect ("Failed to process file chooser request: ~a" :condition)
     (when-let ((buffer (and (native-dialogs *browser*)
                             (find web-view (buffer-list) :key #'gtk-object))))
-      (gobject:g-object-ref (gobject:pointer color-chooser-request))
+      (gobject:object-ref (gobject:object-pointer color-chooser-request))
       (run-thread
           "color chooser"
         (ps-labels :buffer buffer
@@ -1603,35 +1737,36 @@ non-null pointer."
                                 (ps:lisp color))
                           (ps:chain document body (append-child div))
                           (ps:stringify (ps:chain window (get-computed-style div) opacity)))))
-          (let* ((rgba (gdk:make-gdk-rgba))
+          (let* ((rgba (gdk:rgba-new))
                  (rgba (progn (webkit:webkit-color-chooser-request-get-rgba
                                color-chooser-request rgba)
                               rgba))
                  (color-name (prompt1 :prompt "Color"
                                       :input (format nil "rgba(~d, ~d, ~d, ~d)"
-                                                     (round (* 255 (gdk:gdk-rgba-red rgba)))
-                                                     (round (* 255 (gdk:gdk-rgba-green rgba)))
-                                                     (round (* 255 (gdk:gdk-rgba-blue rgba)))
-                                                     (round (* 255 (gdk:gdk-rgba-alpha rgba))))
+                                                     (round (* 255 (gdk:rgba-red rgba)))
+                                                     (round (* 255 (gdk:rgba-green rgba)))
+                                                     (round (* 255 (gdk:rgba-blue rgba)))
+                                                     (round (* 255 (gdk:rgba-alpha rgba))))
                                       :sources 'color-source))
                  (color (get-rgba color-name))
                  (opacity (sera:parse-float (get-opacity color-name)))
-                 (rgba (gdk:gdk-rgba-parse color)))
+                 (rgba (gdk:rgba-parse color)))
             (unless (uiop:emptyp color)
               (webkit:webkit-color-chooser-request-set-rgba
                color-chooser-request
-               (gdk:make-gdk-rgba :red (gdk:gdk-rgba-red rgba)
-                                  :green (gdk:gdk-rgba-green rgba)
-                                  :blue (gdk:gdk-rgba-blue rgba)
+               (gdk:rgba-new :red (gdk:rgba-red rgba)
+                                  :green (gdk:rgba-green rgba)
+                                  :blue (gdk:rgba-blue rgba)
                                   :alpha (coerce opacity 'double-float)))
-              (webkit:webkit-color-chooser-request-finish (g:pointer color-chooser-request))))))
+              (webkit:webkit-color-chooser-request-finish
+               (gobject:object-pointer color-chooser-request))))))
       t)))
 
 (defun process-script-dialog (web-view dialog)
   (declare (ignore web-view))
   (with-protect ("Failed to process dialog: ~a" :condition)
     (when (native-dialogs *browser*)
-      (let ((dialog (gobject:pointer dialog)))
+      (let ((dialog (gobject:object-pointer dialog)))
         (webkit:webkit-script-dialog-ref dialog)
         (run-thread "script dialog"
           (case (webkit:webkit-script-dialog-get-dialog-type dialog)
@@ -1671,12 +1806,11 @@ non-null pointer."
          '(:camera :microphone)))
     (webkit:webkit-pointer-lock-permission-request nil)
     (webkit:webkit-device-info-permission-request nil)
-    (webkit:webkit-install-missing-media-plugins-permission-request nil)
     (webkit:webkit-media-key-system-permission-request nil)
     (webkit:webkit-website-data-access-permission-request nil)))
 
 (defun process-permission-request (buffer web-view request)
-  (g:g-object-ref (g:pointer request))
+  (gobject:object-ref (gobject:object-pointer request))
   (run-thread "permission requester"
     (let* ((saved (gtk-saved-permissions request))
            (origin (webkit:webkit-web-view-uri web-view))
@@ -1690,10 +1824,6 @@ non-null pointer."
                                          "Grant this website pointer access?")
                                         (webkit:webkit-device-info-permission-request
                                          "Grant this website device info access?")
-                                        (webkit:webkit-install-missing-media-plugins-permission-request
-                                         (format nil "Grant this website a media install permission for ~s?"
-                                                 (webkit:webkit-install-missing-media-plugins-permission-request-get-description
-                                                  request)))
                                         (webkit:webkit-media-key-system-permission-request
                                          (format nil "Grant this website an EME ~a key access?"
                                                  (webkit:webkit-media-key-system-permission-get-name request)))
@@ -1723,26 +1853,16 @@ non-null pointer."
 
 (define-ffi-method ffi-buffer-initialize-foreign-object ((buffer gtk-buffer))
   "Initialize BUFFER's GTK web view."
+  (mark-open-fds-cloexec)
   (setf (gtk-object buffer)
         (configure-web-view
          (make-instance 'webkit:webkit-web-view
-                        :web-context (buffer-web-context buffer))
+                        :web-context (buffer-web-context buffer)
+                        :network-session (buffer-network-session buffer))
          (canvas-color buffer)))
   (when (document-buffer-p buffer)
     (setf (ffi-buffer-smooth-scrolling-enabled-p buffer) (smooth-scrolling buffer)))
-  (connect-signal buffer "button-press-event" nil (web-view event)
-    (declare (ignore web-view))
-    (on-signal-button-press-event buffer event))
-  (connect-signal buffer "key_press_event" nil (widget event)
-    (declare (ignore widget))
-    (on-signal-key-press-event buffer event))
-  (connect-signal buffer "focus-in-event" nil (widget event)
-    (declare (ignore widget event))
-    (on-signal-focus buffer)
-    nil)
-  (connect-signal buffer "scroll-event" nil (web-view event)
-    (declare (ignore web-view))
-    (on-signal-scroll-event buffer event))
+  (attach-view-input (gtk-object buffer) (lambda () buffer))
   (connect-signal buffer "web-process-terminated" nil (web-view reason)
     (echo-warning
      "Web process terminated for buffer ~a (opening ~a) because ~[it crashed~;of memory exhaustion~;we had to close it~]"
@@ -1757,8 +1877,8 @@ non-null pointer."
   (connect-signal buffer "close" nil (web-view)
     (declare (ignore web-view))
     (log:debug "Closed ~a" buffer))
-  (connect-signal buffer "context-menu" nil (web-view context-menu event hit-test-result)
-    (declare (ignore web-view event hit-test-result))
+  (connect-signal buffer "context-menu" nil (web-view context-menu hit-test-result)
+    (declare (ignore web-view hit-test-result))
     (if (auxiliary-buffer-p buffer)
         (restrict-auxiliary-context-menu context-menu)
         (progn
@@ -1786,7 +1906,7 @@ non-null pointer."
                        (flet ((make-item (label target)
                                 (sera:lret ((item (webkit:webkit-context-menu-item-new-from-stock-action-with-label
                                                    :webkit-context-menu-action-action-custom label)))
-                                  (gobject:g-signal-connect
+                                  (gobject:signal-connect
                                    (webkit:webkit-context-menu-item-get-g-action item) "activate"
                                    (lambda (action parameter)
                                      (declare (ignore action parameter))
@@ -1875,25 +1995,28 @@ non-null pointer."
           (declare (ignore load-event web-view))
           (setf (provisional-load-p buffer) nil)
           (on-signal-load-failed buffer (quri:uri failing-url))
-          (cond ((= 302 (webkit::g-error-code error))
+          (cond ((= 302 (g-error-code error))
                  (on-signal-load-canceled buffer (quri:uri failing-url)))
                 ((or (member (slot-value buffer 'nyxt::status) '(:finished :failed))
-                     (= 204 (webkit::g-error-code error)))
+                     (= 204 (g-error-code error)))
                  nil)
                 (t
                  (echo "Failed to load URL ~a in buffer ~a." failing-url (id buffer))
-                 (setf (nyxt::status buffer) :failed)
-                 (ffi-buffer-load-alternate-html
-                  buffer
-                  (network-error-html buffer failing-url)
-                  failing-url
-                  failing-url)))
+                 (let ((generation (next-load-status-generation buffer)))
+                   (run-buffer-thread "load-failed" buffer
+                     (when (= generation (load-status-generation buffer))
+                       (setf (nyxt::status buffer) :failed)
+                       (ffi-buffer-load-alternate-html
+                        buffer
+                        (network-error-html buffer failing-url)
+                        failing-url
+                        failing-url))))))
           t)
         (connect-signal buffer "create" nil (web-view navigation-action)
           (declare (ignore web-view))
           (let ((url (webkit:webkit-uri-request-uri
                       (webkit:webkit-navigation-action-get-request
-                       (gobject:pointer navigation-action)))))
+                       (gobject:object-pointer navigation-action)))))
             (run-thread "window-open"
               (make-buffer-focus :url (quri:uri (or url ""))))
             (cffi:null-pointer)))
@@ -1917,15 +2040,16 @@ non-null pointer."
 
 (define-ffi-method ffi-buffer-delete ((buffer gtk-buffer))
   (clear-blocked-host-filter buffer)
+  (bt:with-lock-held (*load-status-lock*)
+    (remhash buffer *load-status-generations*))
   (with-slots (gtk-object handler-ids provisional-load-p) buffer
     (setf provisional-load-p nil)
     (when gtk-object
       (dolist (id handler-ids)
-        (ignore-errors (gobject:g-signal-handler-disconnect gtk-object id)))
+        (ignore-errors (gobject:signal-handler-disconnect gtk-object id)))
       (setf handler-ids nil)
       (ignore-errors (webkit:webkit-web-view-try-close gtk-object))
       (detach-widget gtk-object)
-      (gtk:gtk-widget-destroy gtk-object)
       (setf gtk-object nil))))
 
 (defun same-document-fragment-load-p (buffer url)
@@ -1940,21 +2064,26 @@ non-null pointer."
                (equal (or (quri:uri-path current) "") (or (quri:uri-path url) ""))
                (equal (quri:uri-query current) (quri:uri-query url))))))))
 
+(defmethod ffi-buffer-load :before ((buffer gtk-buffer) url)
+  (declare (ignore url))
+  (when (and (gtk-object buffer) (web-buffer-p buffer))
+    (setf (nyxt::status buffer) :loading)))
+
 (define-ffi-method ffi-buffer-load ((buffer gtk-buffer) url)
   "Load URL in BUFFER."
   (declare (type quri:uri url))
   (when-let ((view (gtk-object buffer)))
     (unless (same-document-fragment-load-p buffer url)
       (setf (provisional-load-p buffer) t))
-    (when (web-buffer-p buffer)
-      (setf (nyxt::status buffer) :loading))
     (webkit:webkit-web-view-load-uri view (quri:render-uri url))))
+
+(defmethod ffi-buffer-reload :before ((buffer gtk-buffer))
+  (when (and (gtk-object buffer) (web-buffer-p buffer))
+    (setf (nyxt::status buffer) :loading)))
 
 (define-ffi-method ffi-buffer-reload ((buffer gtk-buffer))
   (when-let ((view (gtk-object buffer)))
     (setf (provisional-load-p buffer) t)
-    (when (web-buffer-p buffer)
-      (setf (nyxt::status buffer) :loading))
     (webkit:webkit-web-view-reload view))
   buffer)
 
@@ -1995,7 +2124,8 @@ non-null pointer."
                    (not (auxiliary-buffer-p buffer))
                    (not (panel-buffer-p buffer))
                    (eq buffer (buffer window)))
-          (gtk:gtk-widget-override-background-color (gtk-object window) :normal rgba))))))
+          (apply-widget-css (gtk-object window)
+                            (format nil "background-color: ~a;" color)))))))
 
 (define-ffi-method ffi-buffer-set-insets ((buffer prompt-buffer)
                                           &key (top 0) (left 0) (bottom 0) (right 0))
@@ -2009,14 +2139,10 @@ non-null pointer."
   (let ((widget (gtk-object buffer)))
     (set-widget-margins widget top left bottom right)
     (when (and widget (panel-buffer-p buffer) (visible-p buffer))
-      (setf (gtk:gtk-widget-width-request widget)
+      (setf (gtk:widget-width-request widget)
             (gint (max 0 (- (nyxt::width buffer)
                             (max 0 (or left 0))
                             (max 0 (or right 0)))))))))
-
-(define-ffi-method ffi-buffer-set-corner-radius ((buffer gtk-buffer) radius)
-  (declare (ignore radius))
-  nil)
 
 (defun wait-for-committed-load (buffer &optional (timeout 5.0))
   (unless (renderer-thread-p nyxt::*renderer*)
@@ -2048,35 +2174,48 @@ non-null pointer."
       (when-let ((view (gtk-object buffer)))
         (let ((done-p nil)
               (value nil))
-          (apply #'webkit2:webkit-web-view-evaluate-javascript
-                 view
-                 javascript
-                 (lambda (result jsc-result)
-                   (setf value (decode-jsc-result result jsc-result)
-                         done-p t))
-                 (lambda (condition)
-                   (nyxt::javascript-error-handler condition)
-                   (setf done-p t))
-                 (when world-name
-                   (list world-name)))
-          (loop until (or done-p (null (gtk-object buffer)))
-                do (glib:g-main-context-iteration (cffi:null-pointer) t))
+          (handler-case
+              (apply #'webkit2:webkit-web-view-evaluate-javascript
+                     view
+                     javascript
+                     (lambda (result jsc-result)
+                       (setf value (decode-jsc-result result jsc-result)
+                             done-p t))
+                     (lambda (condition)
+                       (nyxt::javascript-error-handler condition)
+                       (setf done-p t))
+                     (when world-name
+                       (list world-name)))
+            (error (condition)
+              (nyxt::javascript-error-handler condition)
+              (setf done-p t)))
+          (loop with deadline = (+ (get-internal-real-time)
+                                   (* 30 internal-time-units-per-second))
+                until (or done-p
+                          (null (gtk-object buffer))
+                          (> (get-internal-real-time) deadline))
+                do (glib:main-context-iteration (cffi:null-pointer) nil)
+                   (unless done-p (sleep 0.005)))
           value))
       (let ((channel (nyxt::make-channel 1)))
         (within-gtk-thread
           (if-let ((view (gtk-object buffer)))
-            (apply #'webkit2:webkit-web-view-evaluate-javascript
-                   view
-                   javascript
-                   (lambda (result jsc-result)
-                     (lparallel.queue:push-queue (decode-jsc-result result jsc-result) channel))
-                   (lambda (condition)
-                     (nyxt::javascript-error-handler condition)
-                     (lparallel.queue:push-queue nil channel))
-                   (when world-name
-                     (list world-name)))
+            (handler-case
+                (apply #'webkit2:webkit-web-view-evaluate-javascript
+                       view
+                       javascript
+                       (lambda (result jsc-result)
+                         (lparallel.queue:push-queue (decode-jsc-result result jsc-result) channel))
+                       (lambda (condition)
+                         (nyxt::javascript-error-handler condition)
+                         (lparallel.queue:push-queue nil channel))
+                       (when world-name
+                         (list world-name)))
+              (error (condition)
+                (nyxt::javascript-error-handler condition)
+                (lparallel.queue:push-queue nil channel)))
             (lparallel.queue:push-queue nil channel)))
-        (lparallel.queue:pop-queue channel))))
+        (nth-value 0 (lparallel.queue:try-pop-queue channel :timeout 30)))))
 
 (defmethod ffi-buffer-evaluate-javascript-async ((buffer gtk-buffer) javascript &optional world-name)
   (%within-renderer-thread-async
@@ -2255,6 +2394,7 @@ WebKit's filter language accepts a restricted regular expression."
 (cffi:defcallback blocked-host-filter-saved :void
     ((source :pointer) (result :pointer) (user-data :pointer))
   (declare (ignore source))
+  #+sbcl (declare (optimize (speed 1)))
   (let* ((id (cffi:pointer-address user-data))
          (save (gethash id *blocked-host-filter-saves*)))
     (remhash id *blocked-host-filter-saves*)
@@ -2386,7 +2526,7 @@ WebKit's filter language accepts a restricted regular expression."
                                                  (uiop:native-namestring download-directory)))
                     (path (str:concat native-download-directory suggested-file-name))
                     (unique-path (download-manager::ensure-unique-file path))
-                    (file-path (format nil "file://~a" unique-path)))
+                    (file-path unique-path))
           (if (string= path unique-path)
               (log:debug "Downloading file to ~s." unique-path)
               (echo "Destination ~s exists, saving as ~s." path unique-path))
@@ -2395,8 +2535,7 @@ WebKit's filter language accepts a restricted regular expression."
         (declare (ignore destination))
         (setf (nyxt/mode/download:destination-path download)
               (uiop:ensure-pathname
-               (quri:uri-path (quri:uri
-                               (webkit:webkit-download-destination webkit-download))))))
+               (webkit:webkit-download-destination webkit-download))))
       (connect-signal download "failed" nil (webkit-download error)
         (declare (ignore error))
         (unless (eq (nyxt/mode/download:status download) :canceled)
@@ -2465,6 +2604,7 @@ WebKit's filter language accepts a restricted regular expression."
 (cffi:defcallback cookie-policy-fetched :void
     ((source :pointer) (result :pointer) (user-data :pointer))
   (declare (ignore source))
+  #+sbcl (declare (optimize (speed 1)))
   (let* ((id (cffi:pointer-address user-data))
          (query (bt:with-lock-held (*cookie-policy-lock*)
                   (prog1 (gethash id *cookie-policy-queries*)
@@ -2487,8 +2627,7 @@ WebKit's filter language accepts a restricted regular expression."
               (channel (nyxt::make-channel 1))
               (query-id (bt:with-lock-held (*cookie-policy-lock*)
                           (incf *cookie-policy-query-id*))))
-          (let* ((context (webkit:webkit-web-view-web-context view))
-                 (cookie-manager (webkit:webkit-web-context-get-cookie-manager context)))
+          (let ((cookie-manager (cookie-manager-for-view view)))
             (bt:with-lock-held (*cookie-policy-lock*)
               (setf (gethash query-id *cookie-policy-queries*)
                     (make-cookie-policy-query :channel channel
@@ -2504,15 +2643,14 @@ WebKit's filter language accepts a restricted regular expression."
                        (if received-p
                            (setf value result
                                  done-p t)
-                           (glib:g-main-context-iteration (cffi:null-pointer) t))))
+                           (glib:main-context-iteration (cffi:null-pointer) t))))
             value))
         (let ((result-channel (nyxt::make-channel 1))
               (query-id (bt:with-lock-held (*cookie-policy-lock*)
                           (incf *cookie-policy-query-id*))))
           (within-gtk-thread
             (if-let ((current-view (gtk-object buffer)))
-              (let* ((context (webkit:webkit-web-view-web-context current-view))
-                     (cookie-manager (webkit:webkit-web-context-get-cookie-manager context)))
+              (let ((cookie-manager (cookie-manager-for-view current-view)))
                 (bt:with-lock-held (*cookie-policy-lock*)
                   (setf (gethash query-id *cookie-policy-queries*)
                         (make-cookie-policy-query :channel result-channel
@@ -2528,8 +2666,7 @@ WebKit's filter language accepts a restricted regular expression."
   "Set the cookie policy to VALUE.
 Valid values are determined by the `cookie-policy' type."
   (when-let ((view (gtk-object buffer)))
-    (let* ((context (webkit:webkit-web-view-web-context view))
-           (cookie-manager (webkit:webkit-web-context-get-cookie-manager context)))
+    (let ((cookie-manager (cookie-manager-for-view view)))
       (setf (ffi-buffer-cookie-policy cookie-manager) value)))
   buffer)
 (defmethod (setf ffi-buffer-cookie-policy) (value (cookie-manager webkit:webkit-cookie-manager))
@@ -2553,7 +2690,7 @@ Only the setf method is."
     (let ((langs (foreign-string-list language-list)))
       (unwind-protect
            (webkit:webkit-web-context-set-preferred-languages
-            (webkit:webkit-web-view-web-context view)
+            (webkit:webkit-web-view-get-context view)
             langs)
         (unless (cffi:null-pointer-p langs)
           (cffi:foreign-free langs)))))
@@ -2561,19 +2698,17 @@ Only the setf method is."
 
 (define-ffi-method ffi-focused-p ((buffer gtk-buffer))
   (when-let ((view (gtk-object buffer)))
-    (gtk:gtk-widget-is-focus view)))
+    (gtk:widget-is-focus view)))
 
 (define-ffi-method itp-enabled-p ((buffer gtk-buffer))
   "Return non-nil when Intelligent Tracking Prevention is enabled."
   (when-let ((view (gtk-object buffer)))
-    (webkit:webkit-website-data-manager-get-itp-enabled
-     (webkit:webkit-web-context-website-data-manager
-      (webkit:webkit-web-view-web-context view)))))
+    (webkit:webkit-network-session-get-itp-enabled
+     (network-session-for-view view))))
 (define-ffi-method (setf itp-enabled-p) (value (buffer gtk-buffer))
   (when-let ((view (gtk-object buffer)))
-    (webkit:webkit-website-data-manager-set-itp-enabled
-     (webkit:webkit-web-context-website-data-manager
-      (webkit:webkit-web-view-web-context view))
+    (webkit:webkit-network-session-set-itp-enabled
+     (network-session-for-view view)
      value)))
 
 (defmethod ffi-buffer-copy ((gtk-buffer gtk-buffer) &optional (text nil text-provided-p))
@@ -2687,3 +2822,254 @@ Only the setf method is."
 (define-ffi-method ffi-buffer-navigate-forwards ((buffer gtk-buffer))
   (when-let ((view (gtk-object buffer)))
     (webkit:webkit-web-view-go-forward view)))
+
+(defmethod (setf ffi-buffer-dark-mode-enabled-p) :after (value (buffer gtk-buffer))
+  "Ask BUFFER's page for a dark or light color scheme."
+  (ffi-buffer-evaluate-javascript-async
+   buffer
+   (ps:ps
+     (when (ps:@ document document-element)
+       (setf (ps:@ document document-element style color-scheme)
+             (ps:lisp (if value "dark" "normal")))))))
+
+(defvar *widget-css-rules* (make-hash-table :test 'equal))
+(defvar *widget-css-classes* (make-hash-table :test 'equal))
+(defvar *nyxt-css-provider* nil)
+
+(defun wait-for-channel (channel &optional (timeout 15))
+  "Return CHANNEL's next value, or NIL after TIMEOUT seconds.
+On the renderer thread this pumps the GTK main context so callbacks can run."
+  (let ((deadline (+ (get-internal-real-time)
+                     (round (* timeout internal-time-units-per-second)))))
+    (loop
+      (multiple-value-bind (value received-p)
+          (lparallel.queue:try-pop-queue channel :timeout 0)
+        (when received-p
+          (return value)))
+      (when (> (get-internal-real-time) deadline)
+        (return nil))
+      (if (renderer-thread-p nyxt::*renderer*)
+          (progn
+            (glib:main-context-iteration (cffi:null-pointer) nil)
+            (sleep 0.005))
+          (sleep 0.01)))))
+
+(cffi:define-foreign-library libwebp
+  (:unix (:or "libwebp.so.7" "libwebp.so"))
+  (t (:default "libwebp")))
+
+(defun ensure-libwebp ()
+  (unless (cffi:foreign-library-loaded-p 'libwebp)
+    (cffi:load-foreign-library 'libwebp)))
+
+(defun widget-css-key (widget)
+  (cffi:pointer-address (gobject:object-pointer widget)))
+
+(defun ensure-nyxt-css-provider (widget)
+  (unless *nyxt-css-provider*
+    (setf *nyxt-css-provider* (gtk:css-provider-new))
+    (gtk:style-context-add-provider-for-display
+     (gtk:widget-display widget)
+     *nyxt-css-provider*
+     gtk:+priority-application+))
+  *nyxt-css-provider*)
+
+(defun reload-nyxt-css (widget)
+  (gtk:css-provider-load-from-string
+   (ensure-nyxt-css-provider widget)
+   (with-output-to-string (out)
+     (maphash (lambda (key css)
+                (when-let ((class (gethash key *widget-css-classes*)))
+                  (format out ".~a { ~a }~%" class css)))
+              *widget-css-rules*))))
+
+(defun apply-widget-css (widget css)
+  (when widget
+    (let* ((key (widget-css-key widget))
+           (class (or (gethash key *widget-css-classes*)
+                      (setf (gethash key *widget-css-classes*)
+                            (format nil "nyxt-w-~x" key)))))
+      (gtk:widget-add-css-class widget class)
+      (setf (gethash key *widget-css-rules*) (or css ""))
+      (reload-nyxt-css widget))))
+
+(defun buffer-widget (buffer)
+  (or (gtk-object buffer)
+      (and (prompt-buffer-p buffer)
+           (window buffer)
+           (slot-value (window buffer) 'prompt-buffer-view))))
+
+(define-ffi-method ffi-buffer-set-corner-radius ((buffer gtk-buffer) radius)
+  (let ((widget (buffer-widget buffer))
+        (radius (max 0 (or radius 0))))
+    (when widget
+      (setf (gtk:widget-overflow widget) (if (plusp radius) :hidden :visible))
+      (apply-widget-css widget
+                        (if (plusp radius)
+                            (format nil "border-radius: ~dpx;" radius)
+                            "border-radius: 0;")))))
+
+(define-ffi-method ffi-buffer-set-corner-radius ((buffer prompt-buffer) radius)
+  (when-let ((view (buffer-widget buffer)))
+    (let ((radius (max 0 (or radius 0))))
+      (setf (gtk:widget-overflow view) (if (plusp radius) :hidden :visible))
+      (apply-widget-css view
+                        (if (plusp radius)
+                            (format nil "border-radius: ~dpx;" radius)
+                            "border-radius: 0;")))))
+
+(define-ffi-method ffi-buffer-set-background-blur ((buffer gtk-buffer) radius)
+  (declare (ignore radius))
+  nil)
+
+(define-ffi-method ffi-buffer-set-background-blur ((buffer prompt-buffer) radius)
+  (declare (ignore radius))
+  nil)
+
+(defun gtk-publish-safe-area-top (buffer top)
+  (ffi-buffer-evaluate-javascript-async
+   buffer
+   (ps:ps
+     (when (ps:@ document document-element)
+       (ps:chain document document-element style
+                 (set-property "--nyxt-safe-area-top"
+                               (ps:lisp (format nil "~dpx" (or top 0)))))))))
+
+(define-ffi-method ffi-buffer-set-safe-area-insets ((buffer gtk-buffer)
+                                                    &key (top 0) (left 0) (bottom 0) (right 0))
+  (let ((window (window buffer)))
+    (if (and window
+             (eq buffer (buffer window))
+             (not (panel-buffer-p buffer))
+             (slot-value window 'main-buffer-container))
+        (progn
+          (set-widget-margins (gtk-object buffer) 0 0 0 0)
+          (set-widget-margins (slot-value window 'main-buffer-container)
+                              top left bottom right)
+          (clip-page-container window (if (nyxt::page-fullscreen-p window) 0 6)))
+        (set-widget-margins (gtk-object buffer) top left bottom right)))
+  (gtk-publish-safe-area-top buffer 0))
+
+(defmethod on-signal-load-finished :after ((buffer gtk-buffer) url title)
+  "Reapply BUFFER's safe-area insets after navigation."
+  (declare (ignore url title))
+  (when-let ((window (window buffer)))
+    (when (and (eq buffer (buffer window))
+               (not (panel-buffer-p buffer)))
+      (multiple-value-bind (top left bottom right)
+          (window-safe-area-insets window)
+        (ffi-buffer-set-safe-area-insets buffer
+                                        :top top
+                                        :left left
+                                        :bottom bottom
+                                        :right right)))))
+
+(define-ffi-method ffi-window-set-viewport-frame ((window gtk-window)
+                                                 &key (enabled-p t)
+                                                      (top 12)
+                                                      (left 12)
+                                                      (bottom 0)
+                                                      (right 12)
+                                                      (corner-radius 6)
+                                                      blur-radius
+                                                      tint-color
+                                                      tint-alpha
+                                                      border-color
+                                                      border-alpha)
+  (declare (ignore blur-radius tint-color tint-alpha border-color border-alpha))
+  (declare (ignore top left bottom right enabled-p))
+  (clip-page-container window (max 0 (or corner-radius 0))))
+
+(defun gdk-texture-webp (texture max-width max-height quality)
+  "Encode TEXTURE as lossy WebP and release the transfer-full GdkTexture."
+  (when (and texture (not (cffi:null-pointer-p texture)))
+    (unwind-protect
+         (let* ((width (cffi:foreign-funcall "gdk_texture_get_width" :pointer texture :int))
+                (height (cffi:foreign-funcall "gdk_texture_get_height" :pointer texture :int)))
+           (when (and (plusp width) (plusp height))
+             (let* ((scale (min 1.0d0
+                                (if (and max-width (plusp max-width))
+                                    (/ max-width width)
+                                    1.0d0)
+                                (if (and max-height (plusp max-height))
+                                    (/ max-height height)
+                                    1.0d0)))
+                    (out-width (max 1 (round (* width scale))))
+                    (out-height (max 1 (round (* height scale))))
+                    (surface (cairo:image-surface-create :argb32 width height))
+                    (target surface)
+                    (scaled nil))
+               (unwind-protect
+                    (progn
+                      (cffi:foreign-funcall "gdk_texture_download"
+                                            :pointer texture
+                                            :pointer (cairo:image-surface-data surface)
+                                            :size (cairo:image-surface-stride surface)
+                                            :void)
+                      (cairo:surface-mark-dirty surface)
+                      (unless (and (= out-width width) (= out-height height))
+                        (setf scaled (cairo:image-surface-create :argb32 out-width out-height)
+                              target scaled)
+                        (let ((cr (cairo:create scaled)))
+                          (unwind-protect
+                               (progn
+                                 (cairo:scale cr
+                                              (/ out-width width)
+                                              (/ out-height height))
+                                 (cairo:set-source-surface cr surface 0 0)
+                                 (cairo:paint cr)
+                                 (cairo:surface-flush scaled))
+                            (cairo:destroy cr))))
+                      (ensure-libwebp)
+                      (let ((output (cffi:foreign-alloc :pointer))
+                            (stride (cairo:image-surface-stride target))
+                            (data (cairo:image-surface-data target)))
+                        (unwind-protect
+                             (let ((size (cffi:foreign-funcall "WebPEncodeBGRA"
+                                                               :pointer data
+                                                               :int out-width
+                                                               :int out-height
+                                                               :int stride
+                                                               :float (float (or quality 80) 1.0)
+                                                               :pointer output
+                                                               :size)))
+                               (when (plusp size)
+                                 (let ((bytes (make-array size :element-type '(unsigned-byte 8)))
+                                       (ptr (cffi:mem-ref output :pointer)))
+                                   (loop for i below size
+                                         do (setf (aref bytes i) (cffi:mem-aref ptr :uint8 i)))
+                                   (cffi:foreign-funcall "WebPFree" :pointer ptr :void)
+                                   bytes)))
+                          (cffi:foreign-free output))))
+                 (cairo:surface-destroy surface)
+                 (when scaled
+                   (cairo:surface-destroy scaled))))))
+      (cffi:foreign-funcall "g_object_unref" :pointer texture :void))))
+
+(defmethod ffi-buffer-capture-snapshot ((buffer gtk-buffer)
+                                        &key beyond-viewport-p
+                                             (max-width 480)
+                                             (max-height 4096)
+                                             (quality 80))
+  (let ((channel (nyxt::make-channel 1))
+        (region (if beyond-viewport-p
+                    :webkit-snapshot-region-full-document
+                    :webkit-snapshot-region-visible)))
+    (flet ((finish (bytes)
+             (lparallel.queue:push-queue bytes channel)))
+      (within-gtk-thread
+        (if-let ((view (gtk-object buffer)))
+          (handler-case
+              (webkit:webkit-web-view-capture-snapshot
+               view
+               (lambda (texture)
+                 (finish (ignore-errors
+                          (gdk-texture-webp texture max-width max-height quality))))
+               (lambda (condition)
+                 (declare (ignore condition))
+                 (finish nil))
+               region)
+            (error ()
+              (finish nil)))
+          (finish nil)))
+      (wait-for-channel channel (if beyond-viewport-p 30 10)))))
